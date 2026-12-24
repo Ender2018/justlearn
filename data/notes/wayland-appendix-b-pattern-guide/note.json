@@ -1,0 +1,226 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-appendix-b-pattern-guide",
+  "title": "附录 B：模式选择指南 (Pattern Selection Guide)",
+  "tl_dr": "5 分钟选对 Agent 模式：以奥卡姆剃刀与 80/15/5 法则为核心，提供单 Agent（ReAct/CoT/Planning/Reflection/ToT/Debate/Research）与多 Agent（Parallel/Sequential/DAG/Supervisor/Handoff）决策树、成本估算公式、反模式警示及 Fast/Balanced/Quality 三套配置模板。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E9%99%84%E5%BD%95B-%E6%A8%A1%E5%BC%8F%E9%80%89%E6%8B%A9%E6%8C%87%E5%8D%97",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "模式选型", "架构决策", "成本权衡"],
+  "reading_minutes": 14,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "附录 · 速查与选型指南（A - C）",
+  "order": 47,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "生产环境最常见的失误不是「不会实现」，而是「选错模式」：牢记「正确的模式选择 > 完美的参数调优」，优先选简单模式，只在必要时渐进升级。",
+        "takeaways": [
+          "80/15/5 粗略法则：约 80% 任务用 ReAct / CoT / Planning-DAG 就够；约 15% 需 Reflection 或 Research；仅约 5% 高风险/争议/大解空间任务才需 ToT 或 Debate",
+          "延迟、成本、质量三者最多同时优化两个：85% 质量往往已满足生产要求，最后 15% 提升可能需要 5× 成本（边际收益递减）",
+          "避开四大反模式（为了多 Agent 而多 Agent、过度拆分、强行并行、无限迭代）与配置爆炸，对外优先暴露 Fast / Balanced / Quality 三套预设"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "单/多 Agent 选型决策树",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "B.1 + B.2 完整选型决策树：先判单/多 Agent，再按工具、依赖、质量与视角逐层收敛",
+        "code": "flowchart TD\n  Start{\"需要多 Agent 协作?\"} -->|\"否（单 Agent）\"| Tool{\"需要外部工具?\"}\n  Tool -->|\"否\"| Explicit{\"需要显式推理?\"}\n  Explicit -->|\"否\"| Direct[\"直接 Prompt\"]\n  Explicit -->|\"是\"| CoT[\"Chain-of-Thought (Ch 12)\"]\n  Tool -->|\"是\"| Split{\"需拆解且步骤有依赖?\"}\n  Split -->|\"否\"| ReAct[\"ReAct (Ch 2)\"]\n  Split -->|\"是\"| Plan[\"Planning (Ch 10)\"]\n  Plan --> Qual{\"质量达标?\"}\n  Qual -->|\"达标\"| Done[\"完成输出\"]\n  Qual -->|\"需提升质量\"| Refl[\"Reflection (Ch 11)\"]\n  Qual -->|\"需探索多路径\"| ToT[\"Tree-of-Thoughts (Ch 17)\"]\n  Qual -->|\"有争议/需对抗\"| Debate[\"Debate (Ch 18)\"]\n\n  Start -->|\"是（多 Agent）\"| PrePlan{\"可提前完全规划?\"}\n  PrePlan -->|\"是\"| Dep{\"子任务依赖关系?\"}\n  Dep -->|\"无依赖\"| Par[\"Parallel (Ch 14)\"]\n  Dep -->|\"部分依赖\"| DAG[\"DAG (Ch 14)\"]\n  Dep -->|\"全串行\"| Seq[\"Sequential (Ch 14)\"]\n  PrePlan -->|\"否\"| Dyn{\"需要动态调整?\"}\n  Dyn -->|\"是\"| Sup[\"Supervisor (Ch 13)\"]\n  Dyn -->|\"否 / 需专业交接\"| Handoff[\"Handoff (Ch 16)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全量选型指南（B.1 - B.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "B.1 单 Agent 推理模式对比矩阵",
+            "summary": "所有百分比为作者在真实系统中的相对经验估计（非基准测试实测），以 ReAct 为基准衡量 Token 成本、延迟与质量提升，落地前应在自有负载上实测。",
+            "table": {
+              "headers": ["模式", "Token 成本（相对 ReAct）", "延迟", "质量提升", "适用场景", "不适用场景", "章节"],
+              "rows": [
+                ["ReAct", "中（基准，~3K–8K）", "低（基准，~10–30s）", "基准", "需工具调用的通用任务、可审计、成本敏感", "纯推理无需工具 / 过于复杂需规划", "第 2 章"],
+                ["Planning", "高（+50%，~5K–15K）", "中（+30%，~30–90s）", "+20%", "可拆 3+ 子任务、有依赖、需结构化输出", "单步简单任务 / 实时低延迟场景", "第 10 章"],
+                ["Reflection", "很高（+100%，2–3×）", "高（+100%，2–3×）", "+30%", "报告/文档/尽调等高价值输出，有明确评估标准", "简单问答 / 延迟与成本敏感 / 无客观标准", "第 11 章"],
+                ["CoT", "中（+10%）", "低（几乎不增）", "+15%", "数学推理、代码复杂度等纯逻辑分析", "需调外部工具（用 ReAct）/ 简单事实查询", "第 12 章"],
+                ["ToT", "很高（+200–400%）", "很高（+200–300%）", "+40%", "大解空间、早期决策关键、可评估中间状态", "有明确标准解法 / 无法评估中间状态", "第 17 章"],
+                ["Debate", "极高（+300–500%，如 3×2=6×）", "极高（多轮串行）", "+50%", "争议话题无标准答案、高风险决策需多视角对抗", "有客观正确答案 / 成本延迟极敏感", "第 18 章"],
+                ["Research", "高（+80%）", "高", "+35%", "系统性研究与长报告生成", "简单信息查询", "第 19 章"]
+              ]
+            }
+          },
+          {
+            "title": "B.1 单 Agent 关键配置参数与正反例",
+            "summary": "除 ReAct（适合查 500 报错、搜 Python 新特性）与 CoT（适合 24 点游戏、分析时间复杂度）外，高级模式必须通过硬阈值约束收敛与预算。",
+            "code": "// Planning 关键配置（分解 ~1000 tokens + 综合 ~1500 tokens）\nMaxIterations:     3     // 覆盖度评估最大迭代\nMinCoverage:       0.85  // 最低覆盖度阈值\nMaxSubtasks:       7     // 子任务数量上限\n\n// Reflection 关键配置（MaxRetries=1-2 足够，阈值别设太高）\nMaxRetries:          2\nConfidenceThreshold: 0.7\nCriteria:            []string{\"completeness\", \"correctness\", \"clarity\"}\n\n// Tree-of-Thoughts 关键配置（靠 ExplorationBudget 封顶）\nMaxDepth:          3\nBranchingFactor:   3\nPruningThreshold:  0.3\nExplorationBudget: 15\n\n// Debate 关键配置（不强制共识，投票兜底）\nNumDebaters:      3\nMaxRounds:        2\nPerspectives:     []string{\"optimistic\", \"skeptical\", \"practical\"}\nRequireConsensus: false\nVotingEnabled:    true",
+            "points": [
+              "Planning 正例：分析特斯拉 2024 财务表现并对比竞品；反例：查天气/写排序函数（用 ReAct）",
+              "Reflection 正例：生成 API 技术文档、写投资尽调报告；反例：实时聊天回复（延迟翻倍）",
+              "ToT 正例：设计 100 万 QPS 支付架构、定位复杂 bug 根因；反例：实现标准用户登录（有成熟模板）",
+              "Debate 正例：AI Agent 会否取代传统 SaaS、自建机房 vs 上云；反例：2+2 等于几（有客观答案）"
+            ]
+          },
+          {
+            "title": "B.2 多 Agent 编排模式对比矩阵与配置",
+            "summary": "多 Agent 只有在任务可明确拆分、需并行加速或专业化分工时才值得引入。注：当前 Shannon 已不再将计划默认路由到 Supervisor workflow，多子任务计划走 DAG，Swarm 需显式开启（第 13 章），Supervisor 作为通用架构模式保留参考。",
+            "table": {
+              "headers": ["模式", "调度复杂度", "协调成本", "适用场景与性能特征", "不适用场景", "章节"],
+              "rows": [
+                ["Parallel", "低", "低", "3+ 完全独立子任务（如同时搜 3 家股价/多语翻译）；个人并发 3–5、团队 5–10，省时 40–60%", "任务间有依赖 / 仅 1–2 个任务", "第 14 章"],
+                ["Sequential", "低", "中", "3–5 个严格顺序依赖步骤（读文件→分析→出报告）；`PassPreviousResults` 增 ~10% token", "任务可并行 / 无数据依赖", "第 14 章"],
+                ["DAG", "中", "中", "5–15 个部分并行+部分依赖子任务（如财报分析）；调度开销 ~5% token，比纯串行省时 20–40%", "全独立(Parallel) / 全串行(Sequential) / <3 任务", "第 14 章"],
+                ["Supervisor", "高", "高", "任务类型不确定、需动态分配与实时通信；调度开销 +20–30% token（每轮决策 ~1000 tokens）", "可提前规划的固定流水线 / 成本极敏感", "第 13 章"],
+                ["Handoff", "低", "中", "明确专业分工与工作流转（客服→技术支持→退款）；每次交接开销 ~500 tokens", "无需专业化 / 并行无交接点", "第 16 章"]
+              ]
+            },
+            "code": "// DAG 工作流核心配置\nMaxConcurrency:        5    // 最大并发数\nDependencyWaitTimeout: 360  // 依赖等待超时（秒）\nPassDependencyResults: true // 传递依赖结果"
+          },
+          {
+            "title": "B.3 反模式警示、过度设计陷阱与渐进增强",
+            "summary": "遵循奥卡姆剃刀（如无必要，勿增实体）与五级渐进增强路径：Level 1 单次 LLM → Level 2 ReAct → Level 3 Planning → Level 4 Reflection → Level 5 ToT / Debate。",
+            "table": {
+              "headers": ["过度设计陷阱", "典型表现", "生产后果", "解决方案"],
+              "rows": [
+                ["工具崇拜", "新工具/框架一出就接入", "增加复杂度，收益不明显", "评估 ROI，先小范围试点"],
+                ["过早优化", "一开始就上最复杂模式", "难调试、Token 成本高", "从简单模式起步，逐步升级"],
+                ["配置爆炸", "暴露几十个细粒度参数", "用户无从调参", "收敛为 3 套预设：fast / balanced / quality"],
+                ["盲目跟风", "看到论文就照搬实现", "学术效果 ≠ 生产效果", "先验证业务必要性再决定是否实现"]
+              ]
+            },
+            "points": [
+              "反模式 1（为了多 Agent 而多 Agent）：查天气拆成 搜索→解析→格式化 3 个 Agent（3× 成本），应单 ReAct 5 秒搞定",
+              "反模式 2（过度拆分）：分析一家公司拆成 20 个细粒度子任务导致协调成本 > 执行成本，应收敛为 3–7 个粗粒度任务",
+              "反模式 3（强行并行）：「搜股价」与「算涨幅」强行并行导致无数据可算，应改 Sequential 或 DAG",
+              "反模式 4（无限迭代）：`RequirePerfectCoverage=true` + `MaxIterations=100` 烧光预算，应设 `CoverageThreshold=0.85, MaxIterations=3`"
+            ]
+          },
+          {
+            "title": "B.4 成本-质量-延迟三维权衡与估算公式",
+            "summary": "从 ReAct → CoT → Planning/DAG → Reflection → Research → ToT/Debate，质量逐级上升，同时延迟与成本同步攀升，需按核心约束定向取舍。",
+            "code": "# 单 Agent Token 成本估算公式\nReAct:      Base\nPlanning:   Base × (1 + 0.5 × NumSubtasks)\nReflection: Base × (1 + MaxRetries)\nCoT:        Base × 1.1\nToT:        Base × ExplorationBudget\nDebate:     Base × NumDebaters × MaxRounds\n\n# 多 Agent 执行与成本估算公式\nParallel:   Base × NumTasks / MaxConcurrency   (时间优化)\nSequential: Base × NumTasks                    (时间累加)\nDAG:        Base × NumTasks × 0.6~0.8          (部分并行)\nSupervisor: Base × (NumAgents + SupervisorOverhead)",
+            "points": [
+              "延迟敏感场景（实时对话/在线查询）：优先 ReAct、CoT；避免 Reflection、ToT、Debate；配置 `MaxIterations=5, Timeout=30s`",
+              "成本敏感场景（大规模批处理）：优先 ReAct、Planning；避免 ToT、Debate、Research；配置 `BudgetAgentMax=5000` 并用小模型做评估",
+              "质量敏感场景（研究报告/决策支持）：优先 Planning+Reflection、Research、Debate；接受 2–5× 成本，配置 `ConfidenceThreshold=0.8, MaxRetries=2`"
+            ]
+          },
+          {
+            "title": "B.5 快速选择速查表（按任务 / 约束 / 团队成熟度）",
+            "summary": "涵盖 10 类常见业务任务、5 类硬约束条件与 3 个团队演进阶段的直接选型映射。",
+            "table": {
+              "headers": ["任务类型 / 维度", "推荐模式", "核心原因 / 避坑点", "对应章节"],
+              "rows": [
+                ["简单信息查询", "ReAct", "直接工具调用，低延迟低成本", "第 2 章"],
+                ["复杂研究报告", "Planning + Research", "需要任务拆解与系统性研究", "第 10、19 章"],
+                ["技术选型决策", "Debate", "无标准答案，需多视角权衡", "第 18 章"],
+                ["架构设计", "ToT 或 Debate", "探索多方案或对抗讨论", "第 17、18 章"],
+                ["代码调试", "ReAct 或 ToT", "简单 bug 用 ReAct，复杂根因用 ToT", "第 2、17 章"],
+                ["数学推理", "CoT", "显式展示中间推理过程", "第 12 章"],
+                ["文档生成", "Planning + Reflection", "结构化组织 + 迭代质量保证", "第 10、11 章"],
+                ["数据分析", "Planning + DAG", "拆解指标 + 并行处理依赖", "第 10、14 章"],
+                ["客服路由", "Supervisor 或 Handoff", "动态分配或固定专业化交接", "第 13、16 章"],
+                ["工作流执行", "DAG", "固定流程 + 依赖管理 + 失败重试", "第 14 章"]
+              ]
+            },
+            "points": [
+              "按硬约束：延迟 <10s → ReAct/CoT（避 ToT/Debate/Reflection）；成本 <$0.01 → ReAct+小模型（避 ToT/Debate）；质量 >90% → Planning+Reflection+Debate（避单次 ReAct）；可解释性 → CoT/ReAct；可靠性 → DAG（失败重试）",
+              "按团队成熟度：探索期起步 ReAct/CoT、逐步引入 Planning、暂缓 ToT/Debate；成长期起步 Planning/Reflection、引入 DAG/Supervisor；成熟期全套模式+自定义模式"
+            ]
+          },
+          {
+            "title": "B.6 三大真实案例选型与 Token 成本拆解",
+            "summary": "展示如何从初步方案出发，根据质量、约束与路由稳定性收敛到最具性价比的组合架构。",
+            "table": {
+              "headers": ["实战案例", "最终组合方案", "Token 拆解与费用估算", "关键优化思路"],
+              "rows": [
+                ["案例 1：竞争对手分析（3 家对比报告）", "Planning(拆 3 任务) → Parallel(并行搜 3 家) → Synthesis → Reflection", "Base 5K + Planning 2.5K + Parallel 10K + Reflection 5K ≈ 22,500 tokens（GPT-4o-mini < $0.02）", "高质量要求加 Reflection；若有技术路线争议再叠加 Debate"],
+                ["案例 2：高并发支付架构设计", "Debate（3 视角：性能/成本/安全 × 2 轮）→ 主持人综合", "Base 8K + Debate 48K ≈ 56,000 tokens（GPT-4o-mini < $0.04）", "有明确约束（成本/技术栈）时用 Debate 替代 ToT 更聚焦"],
+                ["案例 3：客服智能路由", "分类 Agent → Handoff 到对应专家 → 专家 Agent 处理", "分类 1K + 专家 5K + Handoff 0.5K ≈ 6,500 tokens/req", "路由规则相对固定时用 Handoff 替代 Supervisor，省去每轮调度开销"]
+              ]
+            }
+          },
+          {
+            "title": "B.7 三套生产配置模板（Fast / Balanced / Quality）",
+            "summary": "避免向业务方暴露几十个零散参数，直接提供三档开箱即用的 YAML 预设模板。",
+            "code": "# 1. Fast 模板（延迟优先）\nmode: react\nconfig:\n  max_iterations: 5\n  timeout_seconds: 30\n  budget_agent_max: 5000\nreflection_enabled: false\ndebate_enabled: false\ntot_enabled: false\n\n# 2. Balanced 模板（平衡）\nmode: planning\nconfig:\n  max_iterations: 10\n  timeout_seconds: 120\n  budget_agent_max: 15000\n  max_subtasks: 7\n  min_coverage: 0.85\n  reflection_enabled: true\n  reflection_max_retries: 1\n  reflection_confidence_threshold: 0.7\n\n# 3. Quality 模板（质量优先）\nmode: research\nconfig:\n  max_iterations: 15\n  timeout_seconds: 300\n  budget_agent_max: 30000\n  max_research_rounds: 3\n  coverage_threshold: 0.9\n  reflection_enabled: true\n  reflection_max_retries: 2\n  reflection_confidence_threshold: 0.8\n  debate_enabled: true\n  debate_num_debaters: 3\n  debate_max_rounds: 2"
+          },
+          {
+            "title": "B.8 & B.9 调试决策流程与生产黄金法则",
+            "summary": "当线上效果不理想时按四步定位根因，生产中坚持「先跑通 ReAct → 识别瓶颈 → 针对性升级 → 监控 ROI」。",
+            "points": [
+              "调试 Step 1（是否调用了工具）：没调用 → 检查 `MinIterations`，强制至少调用一次工具",
+              "调试 Step 2（是否拆解了任务）：没拆解且任务复杂度 > 0.5 → 考虑启用 Planning",
+              "调试 Step 3（质量是否达标）：不达标 → 尝试 Reflection（`MaxRetries=1`）；达标但有争议 → 考虑 Debate",
+              "调试 Step 4（成本是否可接受）：太高 → 降低 `MaxIterations`、`BudgetAgentMax`；可接受 → 微调参数",
+              "四大黄金法则：① 奥卡姆剃刀 ② 渐进增强 ③ 评估 ROI ④ 延迟/成本/质量最多优化两个",
+              "不要追求 100% 完美：85% 质量通常够用，最后 15% 往往需 5× 成本；牢记「正确的模式选择 > 完美的参数调优」"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "某业务需要「查询某公司今日股价，再基于股价计算同比涨幅并给出简评」，最应该避免以下哪种反模式？",
+            "options": [
+              "A. 强行使用 Parallel 并行执行「查股价」和「算涨幅」，忽略了二者的数据依赖关系",
+              "B. 使用 Sequential 或 DAG 显式传递前序股价结果",
+              "C. 先用单个 ReAct Agent 跑通全流程"
+            ],
+            "answer_index": 0,
+            "explanation": "「算涨幅」强依赖「查股价」的结果，强行并行会导致计算节点拿不到数据（反模式 3），必须使用 Sequential 或 DAG。"
+          },
+          {
+            "id": "q2",
+            "question": "对于「公司应该自建机房还是全面上云」这类没有客观标准答案的高风险争议决策，最契合的单 Agent 高级模式是？",
+            "options": [
+              "A. Debate（辩论模式），配置多视角辩手（如性能、成本、安全）进行 2 轮对抗讨论并综合",
+              "B. 纯 CoT（单次思维链）",
+              "C. Fast 模板（ReAct，5 步以内快速返回）"
+            ],
+            "answer_index": 0,
+            "explanation": "Debate 专为争议性、无标准答案的高风险决策设计；ToT 更偏重有明确中间评估标准的大解空间探索。"
+          },
+          {
+            "id": "q3",
+            "question": "在客服智能路由场景中，如果各业务线专家的路由规则相对固定，为什么推荐用 Handoff 替代 Supervisor？",
+            "options": [
+              "A. 省去 Supervisor 每轮约 1000 tokens（+20–30%）的动态调度决策开销，Handoff 每次交接仅约 500 tokens",
+              "B. 因为 Supervisor 不能调用外部工具",
+              "C. 因为 Handoff 强制使用 5 轮辩论"
+            ],
+            "answer_index": 0,
+            "explanation": "当路由规则固定时，分类 Agent + Handoff 专业化交接比动态 Supervisor 调度更轻量、成本更低。"
+          },
+          {
+            "id": "q4",
+            "question": "关于生产环境的 80/15/5 经验法则与调试策略，以下说法正确的是？",
+            "options": [
+              "A. 约 80% 任务用 ReAct/CoT/Planning-DAG 即可满足，效果不好时先排查是否调用了工具（MinIterations）再逐步升级模式",
+              "B. 所有生产任务一开始就应该开启 ToT + Debate + Reflection 追求 100% 完美",
+              "C. 应该向终端用户暴露 50 个底层超参数以实现极致调优"
+            ],
+            "answer_index": 0,
+            "explanation": "遵循奥卡姆剃刀与渐进增强：先用 ReAct 跑通并按调试决策树定位瓶颈，最后 15% 质量往往需要 5× 成本，对外应收敛为 Fast/Balanced/Quality 三套预设。"
+          }
+        ]
+      }
+    }
+  ]
+}

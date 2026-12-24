@@ -1,0 +1,161 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch37-tiered-compression",
+  "title": "第 37 章：分层压缩",
+  "tl_dr": "年龄只是“不再相关”的代理指标：分层压缩按距离末尾的远近将首次碰到的旧工具结果分为 Tier 3（最新 8 条完整）、Tier 2（距离 8–19 压缩至 300 字符，每趟语义摘要限 2 次尝试）与 Tier 1（距离 20+ 仅留元数据），但必须为承载正文的工具设 Tier 2 下限、保住工具调用配对并给每次重写打点。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC37%E7%AB%A0-%E5%88%86%E5%B1%82%E5%8E%8B%E7%BC%A9",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Tiered Compression", "Micro-compaction", "Prompt Cache", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 37,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "一刀切的按年龄压缩会把你正在编辑的旧文件剥成元数据存根，逼模型反复重读；分层压缩按距离分级换“保留种类”，并为承载正文的工具设下限、给语义摘要设尝试预算、重写后保持字节终态。",
+        "takeaways": [
+          "三层阶梯（按后续 Tool Result 消息数）：Tier 3 最新 8 条原样保留；Tier 2 距离 8–19 压至 <=300 字符（>2,000 字符走语义摘要，否则首尾截断）；Tier 1 距离 20+ 仅留元数据存根",
+          "一次性分类而非传送带：原生 `tool_result` 块在 Tier 2 压缩后即标记 `CompressedTier=2` 并保持终态字节稳定，后续即使距离超过 20 也不再重写，避免二次弄脏 Prompt Cache",
+          "承载正文工具的 Tier 2 下限：`file_read`、`grep`、`glob`、`directory_list`、`browser_*` 首次在距离 20+ 被处理时退回首尾截断而非元数据存根（另注意第 45 章浏览器观察窗口会独立老化旧画面）",
+          "成本与完整性硬约束：每趟语义摘要上限 2 次且按“尝试次数”计费（其余退回零成本机械截断）；重写前必建 `tool_use_id` 映射保住调用配对，并发出带 Tier 标记的 cache-compaction 遥测事件"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "三层压缩分类与下限保护",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "未压缩 Tool Result 首次处理时的三层分流、正文工具下限与字节终态锁定",
+        "code": "flowchart TD\n  Msg[\"扫描未压缩的 Tool Result<br/>(已标 CompressedTier 的保持终态不动)\"] --> Dist{\"距离末尾的 Tool Result 数\"}\n  Dist -->|\"< 8 (Tier 3)\"| T3[\"原封不动保留<br/>(工作记忆)\"]\n  Dist -->|\"8 ~ 19 (Tier 2)\"| T2Check{\"> 2,000 字符且未跳过<br/>且本趟语义尝试 < 2?\"}\n  T2Check -->|\"是\"| Sem[\"模型语义摘要 (封顶 300 字符)<br/>尝试计数 +1\"]\n  T2Check -->|\"否\"| Mech[\"零成本机械首尾截断 (封顶 300 字符)\"]\n  Sem --> Lock[\"标记 CompressedTier=2 (终态)<br/>发射 cache-compaction 遥测\"]\n  Mech --> Lock\n  Dist -->|\" >= 20 (Tier 1)\"| Floor{\"是否为正文承载工具?<br/>(file_read/grep/glob/directory_list/browser_*)\"}\n  Floor -->|\"是 (Tier 2 下限)\"| Mech\n  Floor -->|\"否\"| Stub[\"按 tool_use_id 映射生成元数据存根<br/>(保住 tool_use/tool_result 配对)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（37.1 - 37.8）",
+      "payload": {
+        "items": [
+          {
+            "title": "37.1 & 37.2 年龄代理的失效与三层阶梯（一次性分类而非传送带）",
+            "summary": "第 3 轮读取的 `internal/auth/session.go` 到第 30 轮时后面已有 27 条工具结果。若一刀切剥成 `[file_read: internal/auth/session.go — 412 行, 18.2 KB]`，模型手上没了正在改的文件，只能再读一遍，刚省下的 18 KB 全还回去外加一次往返。分层压缩改变的不只是“保留多少”，更是“保留什么”。",
+            "table": {
+              "headers": ["层级", "距离末尾刻度", "保留形态（4ec6772）", "核心职责与终态规则"],
+              "rows": [
+                ["Tier 3（近期）", "最新 8 条工具结果", "原封不动保留", "当前推理工作记忆，动它得不偿失"],
+                ["Tier 2（中年）", "距离 8 ~ 19", "封顶 300 字符（>2,000 字符走语义摘要，否则首尾截断）", "提醒模型学到了什么；标为 `CompressedTier=2` 后保持字节终态不再重写"],
+                ["Tier 1（陈旧）", "距离 20 以外（首次处理且未压缩）", "仅留元数据存根（工具名、参数、体量）", "仅知发生过什么；注意不是把 Tier 2 二次压成 Tier 1 的传送带"]
+              ]
+            }
+          },
+          {
+            "title": "37.3 承载正文工具的 Tier 2 下限与观察窗口分工",
+            "summary": "对 `grep` 做元数据存根（`[grep: \"handleRequest\" — 47 处匹配]`）销毁的恰恰是调用它的唯一理由。通用压缩器为 `file_read`、`grep`、`glob`、`directory_list` 和所有 `browser_*` 设了 Tier 2 下限：首次处理时即使距离超过 20，也降级为首尾截断而非元数据存根。",
+            "points": [
+              "浏览器工具为何在列：仍可操作的页面快照本身就是任务载荷，Agent 需要知道页面上有什么，而不只是“观察过页面”",
+              "与专用老化策略的分工：Tier 2 下限不是全局保留承诺——正常组装请求时，第 45 章的浏览器/GUI 观察窗口会独立把最新 3 条之外的文本观察替换为一行存根；下限防通用压缩误删正文，观察策略判断旧画面何时失效",
+              "通用判据：这条结果的元数据存根能让模型继续下去，还是逼它重跑工具？若只剩重跑，就不是压缩，而是推迟成本外加一次往返"
+            ]
+          },
+          {
+            "title": "37.4 压缩成本预算：每趟限 2 次语义尝试与工具豁免",
+            "summary": "Tier 2 语义摘要本身是模型调用，一趟压 12 条结果打 12 次摘要调用可能比上下文本身更贵。Kocoro 强制每趟语义压缩上限为 2，其余退回零成本机械首尾截断。",
+            "tip": "上限必须设在“尝试次数”而非“成功次数”上——否则一个坏掉的摘要器永远撞不上成功上限，会在后台悄悄烧光预算却什么都没压成。同时，部分工具完全跳过 micro-compaction（如把页面快照摘要成散文会毁掉导航结构）。"
+          },
+          {
+            "title": "37.5 & 37.7 配对完整、缓存归因与非单调场景的边界",
+            "summary": "原地重写消息有两种致命坏法：破坏 `tool_use`/`tool_result` 配对（导致 Provider 拒收整个请求）和悄无声息地打散 Prompt Cache。",
+            "points": [
+              "配对保护：压缩前必须先建立 `tool_use_id` → 工具名与参数的映射，既能生成准确元数据存根，又确保成对结构完整",
+              "缓存归因：每次原地重写必须发出带 Tier 标记的 `cache-compaction` 事件，确保缓存命中率下降时可精确归因到 Tier 1、Tier 2 或其他整形机制",
+              "何时分层是错的模型：长对比任务（需并排看第 2 条与第 40 条）或长调试会话（20 步后回头查最早 stack trace）违背“相关性随年龄单调衰减”假设，应改用第 36 章外溢到磁盘按需取回；短会话低于 Tier 3 窗口时更不应启用分层"
+            ]
+          },
+          {
+            "title": "37.6 & 37.8 Kocoro 源码快照证据与常见坑",
+            "summary": "对照 `4ec6772` 源码可核查所有常量、下限名单、终态保护与微压缩阈值，避开六个典型工程陷阱。",
+            "points": [
+              "坑 1 正文工具无下限 → 模型反复重读，为省 token 反而多付 token 加往返",
+              "坑 2 语义压缩不设上限或按成功次数设限 → 摘要器故障时变成成本放大器",
+              "坑 3 破坏工具调用配对 → Provider 报错指向消息下标，极难排查到压缩代码",
+              "坑 4 重写不打点或重复重写已压缩内容 → 缓存命中率雪崩且无法归因，二次改写 300 字符摘要还会弄脏前缀"
+            ],
+            "links": [
+              {
+                "label": "【必读】loop.go L2565 / L2566 / L6095 / L6104 / L6211 / L6224",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/loop.go#L6095",
+                "note": "含 Tier 3(8 条)、Tier 2 封顶 300 字符、正文下限、Tier 1(距离 20) 及终态字节稳定保护"
+              },
+              {
+                "label": "【必读】microcompact.go L19 / L23 / L40",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/microcompact.go#L19",
+                "note": "看 2,000 字符语义摘要阈值、每趟 2 次尝试上限及跳过 micro-compaction 的工具名单"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么在 Kocoro 的分层压缩实现中，原生 `tool_result` 块被压缩到 Tier 2 后，即使后续距离超过 20 也不会再被二次压成 Tier 1 元数据？",
+            "options": [
+              "A. 因为 Tier 2 输出已封顶 300 字符，标记 `CompressedTier=2` 保持终态可维持前缀字节稳定，避免反复重写打散 Prompt Cache",
+              "B. 因为系统无法计算大于 20 的距离",
+              "C. 因为 Tier 1 只能处理用户输入"
+            ],
+            "answer_index": 0,
+            "explanation": "对原生块而言分层是首次碰到时的一次性分类而非传送带，锁住终态字节既避免重复计算，更保护了 Prompt Cache 前缀。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么 `file_read`、`grep`、`glob`、`directory_list`、`browser_*` 在通用压缩器里享有 Tier 2 下限（最低降级到首尾截断而非元数据存根）？",
+            "options": [
+              "A. 因为这些工具返回的数据量都很小",
+              "B. 因为正文本身就是调用这些工具的唯一理由，剥成元数据存根只会逼模型重跑工具，把省下的 token 连同一次往返全赔回去",
+              "C. 因为这些工具不支持生成元数据"
+            ],
+            "answer_index": 1,
+            "explanation": "例如 `[grep: \"handleRequest\" — 47 处匹配]` 没有给出任何匹配内容，模型别无选择只能重跑一次 grep。"
+          },
+          {
+            "id": "q3",
+            "question": "每趟 Tier 2 语义摘要设上限为 2 次，为什么上限必须计数在“尝试次数”而不是“成功次数”上？",
+            "options": [
+              "A. 防止摘要器故障持续报错时永远撞不上成功上限，导致在后台反复重试烧光调用预算",
+              "B. 因为无法判断摘要调用是否成功",
+              "C. 为了让机械截断永远不被使用"
+            ],
+            "answer_index": 0,
+            "explanation": "按尝试次数封顶才能在摘要器异常时快速熔断并退回零成本机械首尾截断，避免上下文优化变成成本放大器。"
+          },
+          {
+            "id": "q4",
+            "question": "如果一个长调试会话需要在第 30 步回头完整核对第 2 步产出的 stack trace，为什么分层压缩不是最佳解法？",
+            "options": [
+              "A. 因为分层压缩假设相关性随年龄单调衰减，连 Tier 2 下限也只保首尾不保中间；此类非单调复用场景应走外溢到磁盘按需取回",
+              "B. 因为 stack trace 不能被模型读取",
+              "C. 因为分层压缩只支持 Python 代码"
+            ],
+            "answer_index": 0,
+            "explanation": "当早期结果的中间细节在后期仍需精确比对时，“越旧越不相关”的前提失效，应靠磁盘外溢+显式读取来解决。"
+          }
+        ]
+      }
+    }
+  ]
+}

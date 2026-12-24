@@ -1,0 +1,189 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch27-deep-research",
+  "title": "第 27 章：Deep Research",
+  "tl_dr": "Deep Research 将“搜一下”升级为“研究一下”：核心是 Plan → Search → Evaluate → Verify → Synthesize 的闭环。Shannon 采用多 Agent + 纯上下文工程路线，通过搜索与验证分离、任务类型驱动策略、覆盖率≥85%停止与主场多语言搜索，实现零模型训练的高可信研究报告。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC27%E7%AB%A0-Deep-Research/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Deep Research", "多智能体", "上下文工程", "ReAct"],
+  "reading_minutes": 14,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 9 · 前沿实践（Ch 27 - 33）",
+  "order": 27,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Deep Research 的本质不是“搜得更多”，而是像专业研究员一样会规划、迭代、验证和整合；搜索策略而非 LLM 本身往往决定报告质量上限。",
+        "takeaways": [
+          "设计空间由「架构（单 Agent vs 多 Agent）」×「能力来源（模型 RL 训练 vs 上下文工程）」构成四种路线；OpenAI 走单 Agent + 端到端 RL（o3），Anthropic 走多 Agent + 语义压缩（比单 Agent 高 90.2%，消耗 15 倍 Token），Shannon 走多 Agent + 纯上下文工程",
+          "Anthropic 公开的实证数据表明，在 BrowseComp 评测中光是 Token 用量就解释了 80% 的性能方差；多 Agent 的核心洞察是“隔离上下文 + 语义压缩（存文件系统，只回传摘要与引用）”",
+          "对抗“幻觉式引用”的铁律是搜索与验证分离：搜索摘要只是承诺，绝不直接引用，必须实际访问 URL 抓正文并按一手/专业媒体/聚合站三级评分",
+          "用覆盖率评估（如 ≥85% + 最多 5 轮硬上限）替代一刀切固定轮数，并针对非英语实体识别“主场语言”进行差异化搜索"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Deep Research 编排闭环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Shannon 多 Agent Deep Research 工作流：任务分类 → 并行 ReAct 探索 → 验证与引用过滤 → 覆盖率评估 → 结构化综合",
+        "code": "flowchart TD\n  Q[\"用户研究问题\"] --> Refine[\"Query Refiner<br/>任务分类(公司/行业/学术/对比) + 维度拆解\"]\n  Refine --> Domain[\"Domain Discovery<br/>发现官网 + 主场语言策略\"]\n  Domain --> Sub[\"并行 Sub-agents<br/>(独立上下文窗口 + ReAct 循环)\"]\n  Sub --> Search[\"搜索阶段: 仅获取 URL 列表\"]\n  Search --> Verify[\"验证阶段: HTTP 抓取正文 + 引用过滤/三级评分\"]\n  Verify --> Compress[\"语义压缩: 完整内容落盘, 回传摘要+引用\"]\n  Compress --> Cov{\"维度覆盖率 >= 85%<br/>或达到 5 轮上限?\"}\n  Cov -->|\"否 (补齐空白维度)\"| Sub\n  Cov -->|\"是\"| Synth[\"Lead Agent 综合<br/>呈现冲突观点 + 标注时效与出处 [1][2]\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（27.1 - 27.12）",
+      "payload": {
+        "items": [
+          {
+            "title": "27.1 - 27.2 从传统 AI 搜索到 Deep Research 的三年演进",
+            "summary": "传统 AI 搜索是“一次性检索 → 取前 5 条 → 拼摘要”，而 Deep Research 是多轮迭代、规划适应、交叉验证并输出带引用的结构化报告。行业在 2022–2025 年经历了 Answer Engine（Perplexity Ask）→ 问答混战（Bing/Bard/SGE）→ 搜索产品化（SearchGPT、Google Deep Research 研究计划确认）→ 2025 Deep Research 元年（OpenAI o3、Perplexity 免费版、Anthropic 多 Agent 架构公开）。",
+            "table": {
+              "headers": ["维度", "传统 AI 搜索", "Deep Research"],
+              "rows": [
+                ["检索方式", "一次性检索", "多轮迭代、边搜边调"],
+                ["推理能力", "几乎没有", "规划、适应、判断与回退"],
+                ["信息验证", "不验证，直接信摘要", "实际访问 URL 交叉验证、源质量评估"],
+                ["输出形态", "片段拼接式问答", "结构化专业报告 + 可追溯引用"]
+              ]
+            }
+          },
+          {
+            "title": "27.3 - 27.5 架构路线、Anthropic 实证数据与四大核心设计决策",
+            "summary": "Deep Research 的设计空间由「单/多 Agent」与「模型训练（端到端 RL / RLVR / SFT+多阶段 RL）vs 上下文工程」组合出四种方案。Anthropic 公开用 Opus 4（Lead）+ Sonnet 4（Sub-agent）的多 Agent 系统比单 Agent 高出 90.2%，但消耗约 15 倍 Token；在 BrowseComp 上 Token 用量解释了 80% 的性能方差。",
+            "table": {
+              "headers": ["方案", "架构", "能力来源", "代表实现", "核心特征"],
+              "rows": [
+                ["A", "单 Agent", "端到端 RL", "OpenAI Deep Research (o3)", "模型在模拟环境中学会规划/回退，内部仍有大小模型分层调度"],
+                ["B", "单 Agent", "上下文工程", "早期 Perplexity", "轻量快速，但复杂问题上限受单窗口限制"],
+                ["C", "多 Agent", "RL + 上下文", "Anthropic 研究系统", "任务契约 + 文件系统存原文/回传摘要压缩 + 检查点恢复"],
+                ["D", "多 Agent", "纯上下文工程", "Shannon / 开源方案", "零训练成本、迭代快，靠搜索策略与 Prompt 编排取胜"]
+              ]
+            },
+            "points": [
+              "Agent 规模规则写入 Prompt：简单事实 1 个 Agent + 几次调用；直接对比几个 Sub-agent；复杂研究 10+ 明确分工的 Sub-agent",
+              "任务契约（Task Contract）：Lead 给 Sub-agent 明确目标、结构化输出格式、可用工具和边界，避免重复搜索与格式混乱",
+              "停止条件决策：简单事实用 2–3 轮硬限制，复杂综合用覆盖率评估 + 最多 5 轮安全上限",
+              "长任务容错（10–30 分钟）：异步任务管理 + 关键步骤检查点恢复 + 单步失败（404/空结果）跳过换路而不重启全局"
+            ]
+          },
+          {
+            "title": "27.6 - 27.7 质量保障与 Shannon 的纯上下文工程实战",
+            "summary": "LLM 存在幻觉与知识截止日期两大硬伤，因此搜索策略决定了 LLM 能看到什么信息，进而决定报告上限。Shannon 在公开互联网场景中通过“搜索与验证分离 + 任务分类映射策略 + ReAct 循环 + 覆盖率驱动停止 + 引用过滤分级 + 主场多语言搜索”六大机制保障质量。",
+            "table": {
+              "headers": ["任务类型", "示例", "Shannon 注入的专属搜索策略"],
+              "rows": [
+                ["公司调研", "“调研字节跳动”", "先发现官方域名并预抓取官网关键页，再搜工商数据源与新闻"],
+                ["行业分析", "“AI 芯片市场”", "优先报告类内容，注重数据与横向多竞争者对比"],
+                ["学术研究", "“Transformer 原理”", "优先论文与技术博客，追踪高被引关键文献的引用链"],
+                ["对比分析", "“React vs Vue”", "刻意搜索多方观点保持中立，避免单一社区回音室"]
+              ]
+            },
+            "code": "# Sub-agent 内部 ReAct 循环与关键参数控制\n思考：当前问题是什么？已知什么？还缺什么维度？\n  ↓\n行动：执行搜索（仅取 URL）或访问网页 / 关键子页面（/about, /products, /team）\n  ↓\n观察：提取正文，经过引用过滤器计分 + 质量分级（一手 > 专业媒体 > 聚合站）\n  ↓\n再思考：覆盖率是否 >= 85%？是否触及单 Agent 最大迭代(2-3轮)或全局上限(5轮)？\n  ↓\n继续补充空白维度 或 输出压缩摘要 + 引用指针",
+            "points": [
+              "搜索与验证分离：搜索阶段只拿 URL 列表，绝不直接引用摘要；验证阶段发 HTTP 请求取正文，筛除 404、付费墙和文不对题页面",
+              "引用过滤器防误杀：官方域名直通，其余按 URL/标题实体变体匹配计分；同时设“最低保留数”安全底线防止过度过滤导致研究中断",
+              "时间感知：时效性查询自动加年份限定，排序优先最新内容，报告明确标注时间上下文（如“截至 2025 年 Q2”）",
+              "多语言主场策略：识别实体主场语言（中国公司搜天眼查/36氪/官网，日本公司搜日文源）获取一手信息，再用英文补齐全球视角，冲突时呈现多方来源而非替用户下结论"
+            ]
+          },
+          {
+            "title": "27.8 - 27.12 演进方向、五大误区与 Shannon Lab 源码入口",
+            "summary": "下一代 Deep Research 将向多模态理解（财报表格/PDF/图片）、实时人机协作（中途引导方向）、跨任务持续学习与垂直专业化（学术/金融/法律）演进。",
+            "points": [
+              "误区 1“多搜几次就是 Deep Research” → 重点是规划、适应、验证与整合",
+              "误区 2“多 Agent 一定优于单 Agent” → 优势很大程度来自更多 Token 预算，存在边际递减",
+              "误区 3“搜到了就能用” → 必须实际访问验证并标注源质量，低质量来源要标明风险",
+              "误区 4“英文搜就够了” → 非英语实体必须搜本地主场语言一手源"
+            ],
+            "tip": "若你的需求是检索企业内部结构统一、可控的知识库，更适合标准 RAG 系统，不必强行套用面向公开互联网异构信息的 Deep Research 管道。",
+            "links": [
+              {
+                "label": "【必读】workflows/strategies/research.go",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/strategies/research.go",
+                "note": "Step 0–5 完整编排：Refine → Research → Synthesize 循环、覆盖率评估与迭代控制"
+              },
+              {
+                "label": "【必读】roles/deep_research/deep_research_agent.py",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/roles/deep_research/deep_research_agent.py",
+                "note": "研究员角色 Prompt：研究策略编码、时间感知、区域源与 ReAct 循环"
+              },
+              {
+                "label": "【选读】roles/deep_research/research_refiner.py",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/roles/deep_research/research_refiner.py",
+                "note": "任务分类（公司/行业/学术/对比/探索）与 Source Guidance 生成逻辑"
+              },
+              {
+                "label": "【选读】domain_discovery.py & domain_prefetch.py",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/roles/deep_research/domain_discovery.py",
+                "note": "官方域名发现与预抓取，提取一手结构化信息注入上下文"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Anthropic 公开的多 Agent 研究系统中，Sub-agent 完成探索后如何把信息交回给 Lead Agent 以避免上下文爆炸？",
+            "options": [
+              "A. 将完整网页 HTML 和搜索结果全部拼进 Lead Agent 的 Prompt",
+              "B. 将完整输出存入文件系统，只向 Lead Agent 回传语义压缩后的“摘要 + 引用指针”",
+              "C. 用 gzip 压缩字节流后转成 base64 塞给 Lead Agent"
+            ],
+            "answer_index": 1,
+            "explanation": "多 Agent 的核心洞察是“上下文隔离 + 语义压缩”：保留关键结论和可追溯指针，丢弃冗余过程细节。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么 Shannon 强调 Deep Research 必须“搜索与验证分离”，绝不直接引用搜索引擎返回的摘要？",
+            "options": [
+              "A. 搜索摘要可能断章取义、过时，或对应 URL 已 404 / 存在付费墙，直接引用会导致“幻觉式引用”",
+              "B. 搜索引擎禁止程序读取摘要字段",
+              "C. 直接访问 URL 比读摘要更省 Token 和延迟"
+            ],
+            "answer_index": 0,
+            "explanation": "摘要只是搜索引擎的“承诺”，只有发 HTTP 请求拉取正文并核验相关性与源质量，才能保证报告中每个引用真实可查。"
+          },
+          {
+            "id": "q3",
+            "question": "关于 Deep Research 的停止条件，以下哪种工程实践最合理？",
+            "options": [
+              "A. 所有问题统一硬编码搜索 10 轮",
+              "B. 完全交给未微调的通用 LLM 自行决定何时停止，不设上限",
+              "C. 简单事实查询用 2–3 轮硬限制，复杂综合调研用维度覆盖率评估（如 ≥85%）叠加最多 5 轮安全上限"
+            ],
+            "answer_index": 2,
+            "explanation": "覆盖率评估能针对空白维度精准补搜，而硬上限防止极端情况下的无限循环与成本失控。"
+          },
+          {
+            "id": "q4",
+            "question": "当调研一家中国或日本公司，且多个来源对某个指标（如员工数）存在冲突时，Deep Research 应该如何处理？",
+            "options": [
+              "A. 只用英文搜索，随机挑一个数字写进报告",
+              "B. 识别实体“主场语言”优先检索本地官方/工商一手源，并用英文补全全球视角；若仍有冲突则如实呈现各方来源让用户判断",
+              "C. 直接删除有冲突的维度，假装该信息不存在"
+            ],
+            "answer_index": 1,
+            "explanation": "主场语言往往拥有更一手准确的官方数据；面对信息冲突，研究报告的价值是透明呈现证据与来源质量，而非替用户武断拍板。"
+          }
+        ]
+      }
+    }
+  ]
+}

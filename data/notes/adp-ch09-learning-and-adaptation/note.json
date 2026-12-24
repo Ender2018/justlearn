@@ -1,0 +1,196 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch09-learning-and-adaptation",
+  "title": "第 9 章：学习与适应（Learning and Adaptation）",
+  "tl_dr": "学习与适应让智能体突破预设脚本，在动态不确定环境中从经验持续进化：系统梳理 6 大机器学习范式与 PPO vs DPO 对齐机制，深度剖析自我改代码的 SICA 架构（异步监督者 + AST 工具演化 + Docker 沙箱）及 Google AlphaEvolve / OpenEvolve 进化算法实战。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%209_%20Learning%20and%20Adaptation",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "Learning", "SICA", "AlphaEvolve"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 2 · 记忆、协议与控制（Ch 08 - 14）",
+  "order": 9,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "“学习”是从经验与反馈中提炼知识，“适应”是智能体策略、工具或代码发生的可见演化——从经典 RL/DPO 对齐，一路演进到直接修改自身源码的 SICA 与进化级算法发现系统 AlphaEvolve。",
+        "takeaways": [
+          "六大基础学习范式：强化学习（奖惩试错）、监督学习（标注映射）、无监督学习（发现隐含结构）、LLM 少/零样本学习（指令快速迁移）、在线学习（连续流实时更新）、基于记忆的学习（历史经验召回与 RAG 动态案例库）",
+          "大模型对齐双雄：PPO 通过“训练奖励模型 + 裁剪信任区（Clipping）小步更新”防策略崩溃，但两步法复杂且可能被 Reward Hacking；DPO 直接跳过奖励模型，用人类偏好对直接优化策略概率",
+          "SICA（自我改进编码智能体）：从历史版本档案选加权得分最高者直接修改自身源码并跑基准测试，自主演化出 Smart Editor 与 AST Symbol Locator，配备子智能体控上下文、异步监督者 LLM 防死循环及 Docker 隔离安全沙箱",
+          "AlphaEvolve 与 OpenEvolve：Google 用 Gemini Flash（广度提案）+ Pro（深度优化）+ 自动评估器 + 进化框架，实现数据中心省算力 0.7%、Gemini 核心内核提速 23%、FlashAttention 优化 32.5% 及 4×4 复数矩阵 48 次标量乘法新算法；开源 OpenEvolve 支持整文件多目标进化"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "自主进化与自我改进闭环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "SICA 自我改代码迭代循环与 AlphaEvolve / OpenEvolve 进化优化架构",
+        "code": "flowchart TD\n  Archive[\"历史版本档案 / Program Database<br/>(记录成功率、耗时与算力成本)\"] --> Select[\"加权评分挑选最优父代 / Program Sampler\"]\n  Select --> Propose[\"LLM 提案与自我修改<br/>SICA: 改自身源码 | AlphaEvolve: Flash 生成 + Pro 精炼\"]\n  Propose --> Sandbox[\"Docker 安全沙箱 / 分布式 Evaluator Pool\"]\n  Sandbox --> Bench[\"运行基准测试与多目标自动评分\"]\n  Bench -->|\"写入新版本与得分\"| Archive\n  Overseer[\"异步监督者 LLM (Overseer)<br/>监控 Callgraph 与事件流\"] -.->|\"检测死循环/停滞 → 预警或强行终止\"| Propose"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（范式 · PPO/DPO · SICA · AlphaEvolve）",
+      "payload": {
+        "items": [
+          {
+            "title": "9.1 六大学习机制与 PPO vs DPO 对齐算法对比",
+            "summary": "智能体在动态环境中必须超越静态硬编码逻辑：既可通过经典机器学习、在线学习与基于记忆/RAG 的案例库实现行为适应，也可在后训练阶段利用 PPO 或 DPO 将策略与人类偏好对齐。",
+            "table": {
+              "headers": ["对比维度", "PPO（近端策略优化）", "DPO（直接偏好优化）"],
+              "rows": [
+                ["流程结构", "两步法：先用人工偏好训练独立奖励模型（RM），再用 PPO 微调 LLM", "一步法：完全跳过奖励模型，直接利用偏好数据更新策略"],
+                ["核心机制", "裁剪替代目标函数（Clipped Objective）建立信任区安全刹车，防止步子太大导致性能崩溃", "利用数学映射直接提高“偏好响应”概率、降低“不受欢迎响应”概率"],
+                ["工程稳定性", "链路复杂、超参敏感，LLM 可能钻空子学会“破解（Hack）”奖励模型骗高分", "更简单、计算更高效且训练更稳健"],
+                ["典型适用场景", "连续动作控制（机器人关节、游戏）及需要显式在线探索的 RL 任务", "大语言模型人类偏好对齐的主流轻量替代方案"]
+              ]
+            },
+            "points": [
+              "八大自适应业务用例：个性化助手（纵向行为分析）、量化交易机器人（实时调参）、自适应 UI 应用、机器人/自动驾驶（传感器+历史融合）、欺诈检测（吸收新型欺诈模式）、推荐系统、游戏 AI、以及 RAG 知识库学习智能体（沉淀“问题→验证方案”动态案例库）"
+            ]
+          },
+          {
+            "title": "9.2 深度案例（一）：自我改进编码智能体（SICA）架构剖析",
+            "summary": "由 Maxime Robeyns 等人提出的 SICA（arXiv:2504.15228）既是修改者也是被修改实体——不靠传统梯度训练，而是通过审查历史版本档案的加权评分（成功率、时间、算力成本），直接改写自身源代码并在基准测试中迭代进化。",
+            "points": [
+              "自主工具演化成果：从最基础的文件整篇覆盖，一路自行进化出 Smart Editor、差异增强智能编辑器、AST 最小差异输出优化、以及结合快速搜索与 AST 校验的 Hybrid Symbol Locator",
+              "上下文窗口精细编排：严格划分为 System Prompt（目标/工具与子智能体文档）、Core Prompt（问题陈述/打开文件/目录树）与 Assistant Messages（推理步骤/调用记录/监督者消息），文件变更先以 diff 记录并定期合并以省 Token",
+              "子智能体与异步监督者（Overseer）：主智能体像调工具一样调用编码、解题、推理等子智能体来隔离上下文长度；另一并发运行的 LLM 监督者持续读取调用图（Callgraph）与事件流，发现停滞或病理循环时发通知甚至直接中止执行",
+              "安全与可观测性基线：强制运行在专用 Docker 容器内隔离宿主机 Shell 风险，并配备交互式网页可视化事件总线与可折叠的子智能体调用链"
+            ],
+            "tip": "开放研究难题：原书指出 SICA 初始版本的一大瓶颈是如何稳定提示 LLM 在每次元改进（meta-improvement）迭代中持续提出真正新颖、可行且有创造力的架构修改，而非陷入局部微调。"
+          },
+          {
+            "title": "9.3 深度案例（二）：Google AlphaEvolve 实战战绩与协同机制",
+            "summary": "Google 推出的 AlphaEvolve 将 Gemini 模型集合、自动化评估系统与进化算法结合，成为同时突破工业算力瓶颈与基础数学开放问题的自主算法发现智能体。",
+            "table": {
+              "headers": ["应用领域", "具体优化对象", "量化突破成果"],
+              "rows": [
+                ["数据中心调度", "Google 全球计算集群调度算法", "全球计算资源消耗降低 0.7%"],
+                ["芯片硬件设计", "下一代 TPU 的 Verilog 硬件描述代码", "提出有效硬件电路级优化建议"],
+                ["AI 训练推理加速", "Gemini 核心内核 & FlashAttention 底层 GPU 指令", "核心内核提速 23%；FlashAttention 指令优化高达 32.5%"],
+                ["基础数学研究", "4×4 复数矩阵乘法 & 50+ 数学开放问题（如接吻数）", "仅用 48 次标量乘法破纪录；75% 重现 SOTA，20% 超越现有最优"]
+              ]
+            },
+            "points": [
+              "大小模型协同分工：用速度快的 Gemini Flash 广泛撒网生成多样化初始算法提案，再由推理强的 Gemini Pro 进行深度分析与精炼，配合自动评分器形成达尔文式优胜劣汰"
+            ]
+          },
+          {
+            "title": "9.4 实战代码：OpenEvolve 整文件进化优化流水线",
+            "summary": "OpenEvolve 是开源的进化编码智能体框架，由控制器统筹 Program Sampler、Program Database、Evaluator Pool 与 LLM Ensembles，支持进化完整代码文件（不限于单函数）、多语言、多目标优化及分布式评估。",
+            "code": "from openevolve import OpenEvolve\n\n# 初始化进化优化系统：指定初始代码、自动评估脚本与配置（LLM 集合/采样策略）\nevolve = OpenEvolve(\n    initial_program_path=\"path/to/initial_program.py\",\n    evaluation_file=\"path/to/evaluator.py\",\n    config_path=\"path/to/config.yaml\",\n)\n\n# 启动 1000 轮“生成 → 评估 → 择优入库”进化循环\nbest_program = await evolve.run(iterations=1000)\n\nprint(\"Best program metrics:\")\nfor name, value in best_program.metrics.items():\n    print(f\"  {name}: {value:.4f}\")",
+            "points": [
+              "多智能体协同学习要点（原书结论强调）：若要对多智能体系统做协同微调，训练/调优数据必须完整保留端到端交互轨迹，精确捕获每个参与智能体的独立输入与输出"
+            ]
+          },
+          {
+            "title": "9.5 At a Glance 架构法则、工程坑与原书参考文献",
+            "summary": "总结学习与适应模式的设计法则、安全边界以及原书引用的 7 篇经典教材、论文与开源仓库。",
+            "points": [
+              "What（问题背景）：预编程逻辑在动态、不可预测环境中会迅速退化，缺乏学习能力的智能体无法优化策略或随用户需求演化",
+              "Why（解决方案）：引入反馈驱动的学习与适应闭环（从 RL/DPO、RAG 经验库到 SICA 自我改代码与 AlphaEvolve 进化搜索），将静态智能体升级为持续进化的系统",
+              "Rule of Thumb（实践建议）：当系统运行在持续变化、充满不确定性或强个性化场景，且有可量化的自动评估基准/反馈信号时采用本模式",
+              "常见工程坑：让自我修改智能体裸跑在宿主机（必须容器沙箱隔离）；缺乏客观自动评估函数导致进化跑偏或 Reward Hacking；缺少异步 Overseer 监控导致长周期迭代陷入死循环烧光预算"
+            ],
+            "links": [
+              {
+                "label": "Proximal Policy Optimization Algorithms (arXiv:1707.06347)",
+                "url": "https://arxiv.org/abs/1707.06347",
+                "note": "Schulman 等人提出的 PPO 原始论文"
+              },
+              {
+                "label": "A Self-Improving Coding Agent (arXiv:2504.15228)",
+                "url": "https://arxiv.org/pdf/2504.15228",
+                "note": "SICA 论文全文（Robeyns, Aitchison, Szummer, 2025）"
+              },
+              {
+                "label": "SICA GitHub 开源仓库",
+                "url": "https://github.com/MaximeRobeyns/self_improving_coding_agent",
+                "note": "含 Docker 沙箱、异步监督者与可观测性面板实现"
+              },
+              {
+                "label": "Google DeepMind: AlphaEvolve 官方博客",
+                "url": "https://deepmind.google/discover/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/",
+                "note": "Gemini 驱动的进化算法发现智能体详述"
+              },
+              {
+                "label": "OpenEvolve GitHub 开源仓库",
+                "url": "https://github.com/codelion/openevolve",
+                "note": "开源进化编码智能体框架（支持任意 OpenAI 兼容 API）"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "相比传统的两步法 PPO 对齐流程，直接偏好优化（DPO）最核心的架构简化体现在哪里？",
+            "options": [
+              "A. 完全跳过独立奖励模型（Reward Model）的训练，直接利用人类偏好对比数据优化语言模型策略，降低复杂度与 Reward Hacking 风险",
+              "B. 不需要任何人类偏好数据即可完成对齐",
+              "C. 用手工编写的正则表达式替代神经网络权重",
+              "D. 只能在单机 CPU 上运行而不能使用 GPU"
+            ],
+            "answer_index": 0,
+            "explanation": "PPO 需先训奖励模型再做 RL 微调，复杂且易被模型钻漏洞骗高分；DPO 通过数学关系直接将偏好数据映射到策略更新。"
+          },
+          {
+            "id": "q2",
+            "question": "在自我改进编码智能体（SICA）的架构中，“异步监督者（Asynchronous Overseer）”扮演什么关键角色？",
+            "options": [
+              "A. 负责把 Python 代码编译成机器码",
+              "B. 作为并发运行的另一个 LLM，持续审视调用图（Callgraph）与事件流，发现死循环、停滞或病理偏差时发预警甚至强行中止执行",
+              "C. 替代 Docker 容器提供网络路由",
+              "D. 专门负责编写前端 CSS 样式"
+            ],
+            "answer_index": 1,
+            "explanation": "SICA 通过异步 Overseer 监控系统运行轨迹，防止自我改进循环陷入无意义重复或卡死；同时用 Docker 隔离文件系统与 Shell 风险。"
+          },
+          {
+            "id": "q3",
+            "question": "Google AlphaEvolve 在协同使用 Gemini Flash 与 Gemini Pro 两类模型时，采用了怎样的分工策略？",
+            "options": [
+              "A. 只用 Pro 生成所有草稿，Flash 仅负责打印日志",
+              "B. 用 Flash 广泛生成多样化的初始算法提案，用 Pro 进行更深入的分析与精炼，再结合自动评估器做进化筛选",
+              "C. 用 Flash 替代人类编写评估基准，Pro 负责关闭数据中心",
+              "D. 两者完全独立运行且永不共享评估反馈"
+            ],
+            "answer_index": 1,
+            "explanation": "AlphaEvolve 结合 Flash 的高吞吐广度探索与 Pro 的深度推理精炼，配合自动化评估框架在数据中心调度、FlashAttention 与矩阵乘法上均取得突破。"
+          },
+          {
+            "id": "q4",
+            "question": "根据原书总结，如果要对一个多智能体系统进行协调学习与微调，所采集的调优数据必须满足什么要求？",
+            "options": [
+              "A. 只需保存最终用户的最后一句感谢语",
+              "B. 只需保存评分最高的单个智能体的系统提示词",
+              "C. 必须准确反映完整的交互轨迹，捕获每个参与智能体的独立输入与输出",
+              "D. 必须删除所有工具调用参数以压缩体积"
+            ],
+            "answer_index": 2,
+            "explanation": "原书结论明确指出：多智能体协调改进要求调优数据完整记录端到端交互轨迹及每个参与智能体的独立输入输出。"
+          }
+        ]
+      }
+    }
+  ]
+}

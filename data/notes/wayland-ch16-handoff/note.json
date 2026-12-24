@@ -1,0 +1,143 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch16-handoff",
+  "title": "第 16 章：Handoff 机制",
+  "tl_dr": "Handoff 解决多 Agent 间精确可靠的数据与状态交接：按复杂度选三层机制（previous_results → Redis Workspace 增量主题 → P2P Mailbox 协商），辅以 Plan IO 生产者验证、1MB 引用传大对象与确定性时间戳。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC16%E7%AB%A0-Handoff%E6%9C%BA%E5%88%B6/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Handoff", "Go", "Redis"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 5 · 多 Agent 编排（Ch 13 - 16）",
+  "order": 16,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Handoff 按需选型比“全都要”更重要：简单链式/扇入扇出用 `previous_results` 注入就够，动态主题共享用 Redis Workspace（带 `SinceSeq`），只有双向任务协商才上 P2P Mailbox。",
+        "takeaways": [
+          "三层演进：上下文注入（低复杂度，自动提取 `numeric_value`）→ Workspace（中复杂度，Redis List + 全局 Seq + 48h TTL）→ P2P Mailbox（高复杂度，Request/Offer/Accept 协商）",
+          "两种等待机制本质区别：workflow 内部任务依赖用单次 `AwaitWithTimeout`；等待 workflow 外部 Redis 主题数据则用指数退避轮询（1s→2s→4s…上限 30s）",
+          "上线前必做 `ValidateDataFlow` 生产者集合验证（防止消费没人产出的幽灵 Topic），超 1MB 大报告存对象存储只传引用"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "三层 Handoff 选型与数据流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Plan IO 数据流校验 → 按协作复杂度选择三层 Handoff 机制",
+        "code": "flowchart TD\n  Plan[\"Plan IO: Produces / Consumes\"] --> Val[\"ValidateDataFlow<br/>校验所有 Consumes 均有 Producer\"]\n  Val --> Kind{\"协作复杂度?\"}\n  Kind -->|\"简单链式 / 扇出扇入\"| L1[\"Layer 1: previous_results 上下文注入<br/>(自动提取 numeric_value)\"]\n  Kind -->|\"运行中动态共享数据\"| L2[\"Layer 2: Redis Workspace + Topic<br/>(全局 Seq 增量读 + 指数退避等待)\"]\n  Kind -->|\"Agent 间竞标/双向协商\"| L3[\"Layer 3: P2P Mailbox 协议<br/>(Request → Offer → Accept)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（16.1 - 16.11）",
+      "payload": {
+        "items": [
+          {
+            "title": "16.1 - 16.3 三层交接机制与前序结果自动提数",
+            "summary": "80% 的场景只需 Layer 1 或 Layer 2。在 Layer 1 注入 `previous_results` 时，Shannon 会自动 `ParseNumericValue` 抽出 `numeric_value`（如 `15.3`），让下游计算型 Agent 免去正则解析文本。",
+            "table": {
+              "headers": ["层次", "底层机制", "适用场景", "是否过度设计预警"],
+              "rows": [
+                ["Layer 1 依赖注入", "`previous_results` 上下文", "线性链、扇出并行、扇入汇总", "最轻量，优先默认使用"],
+                ["Layer 2 工作空间", "Redis List + Topic + 全局 `Seq`", "多生产者多消费者、运行中动态发布", "单向简单链不要硬上"],
+                ["Layer 3 P2P 邮箱", "Redis Mailbox + 5 类消息协议", "任务竞标、动态委派、双向协商", "默认关闭，仅双向交互时开启"]
+              ]
+            }
+          },
+          {
+            "title": "16.4 & 16.5 Redis Workspace 增量读取与外部数据指数退避等待",
+            "summary": "Workspace 条目限制 1MB、设 48h TTL、用全局递增 `seq` 配合 `SinceSeq` 实现增量拉取；因为数据存在 workflow 外部的 Redis 中，消费者通过指数退避（1s → 2s → 4s → 8s → 16s → 30s 上限，6 分钟超时）配合 channel 通知等待。",
+            "code": "// 等待外部 Redis Workspace 数据的指数退避（1s 翻倍至 30s 上限）\nbackoff := 1 * time.Second\nfor workflow.Now(ctx).Sub(startTime) < maxWaitTime {\n    if entries := listWorkspace(topic); len(entries) > 0 { break }\n    sel := workflow.NewSelector(ctx)\n    sel.AddReceive(topicChans[topic], func(c workflow.ReceiveChannel, more bool) {})\n    sel.AddFuture(workflow.NewTimer(ctx, backoff), func(f workflow.Future) {})\n    sel.Select(ctx)\n    backoff = min(backoff*2, 30*time.Second)\n}"
+          },
+          {
+            "title": "16.8 & 16.9 生产者集合验证与五大常见坑",
+            "summary": "若子任务 B 声明 `consumes: [\"missing_data\"]` 却没有任何子任务产出它，运行时会白白空等 6 分钟直到超时。启动前必须跑 `ValidateDataFlow` 严格拦截。",
+            "points": [
+              "坑 1 循环依赖：启动前用 Kahn 算法检测环",
+              "坑 2 主题大小写不一致：统一 `NormalizeTopic`（全小写 + 下划线）",
+              "坑 3 条目超 1MB：长报告存 S3/对象存储，Workspace 里只传 `report_ref` 引用路径",
+              "坑 4 非确定性时间戳：写入 Workspace 必须传 `workflow.Now(ctx)`，严禁 `time.Now()`",
+              "坑 5 忘记设超时：所有等待必须带 6 分钟之类的显式 deadline"
+            ],
+            "links": [
+              {
+                "label": "【必读】execution/hybrid.go（依赖结果传递源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/execution/hybrid.go",
+                "note": "看 PassDependencyResults 与 waitForDependencies"
+              },
+              {
+                "label": "【选读】activities/p2p.go（Workspace 与 Mailbox Go 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/p2p.go",
+                "note": "看 WorkspaceAppend、WorkspaceList 与 SendAgentMessage 的 Redis 结构设计"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么等待 workflow 外部 Redis 里的 Workspace 数据需要指数退避轮询，而 Hybrid 任务依赖只需一次 `AwaitWithTimeout`？",
+            "options": [
+              "A. Hybrid 的 completed map 在 workflow 内部状态里，状态变更会被 Temporal 立即感知唤醒；Redis 在 workflow 外部，必须通过 Activity 查询",
+              "B. 因为 Redis 不支持 Go 语言",
+              "C. 指数退避比事件唤醒更慢所以更好"
+            ],
+            "answer_index": 0,
+            "explanation": "状态在 workflow 内部可零轮询唤醒，外部存储变化则需结合通知通道与指数退避查询。"
+          },
+          {
+            "id": "q2",
+            "question": "如果一个 Agent 产出了 5MB 的完整调研报告需要交接给下游 Agent，在 Workspace 中应该如何传递？",
+            "options": [
+              "A. 直接把 5MB 文本塞进单条 Redis Entry",
+              "B. 将大报告存入对象存储（如 S3/本地文件），Workspace Entry 中只传递轻量引用路径",
+              "C. 把报告删掉前 4MB 只传最后 1MB"
+            ],
+            "answer_index": 1,
+            "explanation": "单条 Entry 限制 1MB，大对象走“传引用不传值”避免拖垮 Redis 与上下文。"
+          },
+          {
+            "id": "q3",
+            "question": "在启动多 Agent 工作流前执行 `ValidateDataFlow`（生产者集合验证）主要防止什么问题？",
+            "options": [
+              "A. 防止某个子任务 `consumes` 了一个没有任何生产者 `produces` 的幽灵主题，导致白白空等到超时",
+              "B. 防止 JSON 文件没有缩进",
+              "C. 防止前端按钮颜色不好看"
+            ],
+            "answer_index": 0,
+            "explanation": "启动前静态校验数据流完整性，把运行时超时故障扼杀在摇篮里。"
+          },
+          {
+            "id": "q4",
+            "question": "简单线性链式任务（A 搜数据 → B 算指标 → C 写总结）最适合采用哪一层 Handoff 机制？",
+            "options": [
+              "A. Layer 1：直接通过 `previous_results` 上下文注入（并自动提取 `numeric_value`），无需过度引入 P2P 邮箱",
+              "B. 必须搭建完整 Kafka + P2P 竞标协商系统",
+              "C. 不做任何数据传递让 C 自己猜"
+            ],
+            "answer_index": 0,
+            "explanation": "按需选型，简单依赖用上下文注入最清晰、最稳定、维护成本最低。"
+          }
+        ]
+      }
+    }
+  ]
+}

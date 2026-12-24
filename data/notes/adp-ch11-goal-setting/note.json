@@ -1,0 +1,165 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch11-goal-setting",
+  "title": "第 11 章：目标设定与监控（Goal Setting and Monitoring）",
+  "tl_dr": "目标设定与监控模式通过 SMART 量化目标与持续状态评估闭环，将反应式 AI 转变为能自主规划、自检纠偏并可靠收敛的目标导向智能体；生产落地需警惕同模型自写自审的幻觉盲区，优先采用多智能体角色分离与真实执行验证。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2011_%20Goal%20Setting%20and%20Monitoring",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "Goal Setting", "LangChain", "Google ADK"],
+  "reading_minutes": 10,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 2 · 记忆、协议与控制（Ch 08 - 14）",
+  "order": 11,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "没有清晰目标与进度反馈的智能体只能做被动反应；通过 SMART 目标定义 + 持续监控闭环，才能让 Agent 在动态环境中自主规划、自我纠偏并可靠收敛。",
+        "takeaways": [
+          "规划本质是从初始状态（Initial State）出发，在依赖与约束下拆解中间步骤/子目标以抵达目标状态（Goal State）",
+          "目标必须符合 SMART 原则（Specific / Measurable / Achievable / Relevant / Time-bound），监控器需同步观测智能体行动、环境状态与工具输出",
+          "LangChain 实战中通过“生成代码 → 目标清单审查 → True/False 达标判定 → 迭代重写”闭环实现自检，并用 `max_iterations` 兜底防死循环",
+          "生产环境切忌让同一个 LLM 既写代码又当裁判：应分离为同伴程序员、代码审查员、测试编写员、文档编写员、提示词优化器等多角色团队，并辅以真实运行测试"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "目标设定与监控闭环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "SMART 目标设定 → 迭代执行与多维监控 → 达标退出或纠偏重规划",
+        "code": "flowchart TD\n  Init[\"初始状态 + 高层任务<br/>(Initial State & Use Case)\"] --> SMART[\"定义 SMART 目标清单<br/>(可量化验收标准 + 最大迭代上限)\"]\n  SMART --> Gen[\"执行 / 生成产物<br/>(融合历史产物与修订反馈)\"]\n  Gen --> Mon[\"监控与审查器<br/>(观测行动 / 环境状态 / 工具输出)\"]\n  Mon --> Judge{\"目标全部达成?<br/>(True / False 判定)\"}\n  Judge -->|\"True: 达标\"| Out[\"打包输出最终结果<br/>(如写入带注释 .py 文件)\"]\n  Judge -->|\"False: 未达上限\"| Refine[\"反馈注入并修订计划/代码\"] --> Gen\n  Judge -->|\"False: 触达上限或停滞\"| Escalate[\"兜底终止 / 升级人工介入\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（原理 · 场景 · 实战 · 避坑）",
+      "payload": {
+        "items": [
+          {
+            "title": "11.1 模式原理、规划本质与 SMART 目标法则",
+            "summary": "原书以“旅行规划”类比智能体规划：从初始状态出发，综合交通、路线、预算等约束生成中间子目标序列（订票、打包、乘车、住宿），并能在环境变化时重新规划。目标设定与监控模式将这种方向感与自检机制标准化。",
+            "points": [
+              "目标设定（Goal Setting）：必须遵循 SMART 框架——具体（Specific）、可衡量（Measurable）、可实现（Achievable）、相关（Relevant）、有时限（Time-bound）",
+              "多维监控（Monitoring）：持续追踪三大信号——智能体自身行动（Actions）、外部环境状态（Environmental States）与工具调用输出（Tool Outputs）",
+              "反馈驱动适应：监控发现偏航或未达标时，触发修订计划、调整参数或升级人工处理",
+              "Google ADK 实现范式：目标通常通过 Agent `instruction`（指令）显式传达，而进度监控依托状态管理（State Management）与工具交互（Tool Interactions）闭环完成"
+            ]
+          },
+          {
+            "title": "11.2 六大真实业务应用场景",
+            "summary": "目标设定与监控是所有高自主度、长周期业务 Agent 的底座，原书列举了六个典型落地场景及其目标与监控指标设计。",
+            "table": {
+              "headers": ["业务领域", "核心目标（Goal）", "持续监控指标（Monitoring）", "纠偏 / 升级动作"],
+              "rows": [
+                ["客户支持自动化", "解决客户账单查询", "对话进展、数据库账单条目、变更确认与客户正向反馈", "未解决则升级人工客服"],
+                ["个性化学习系统", "提升学生代数理解水平", "练习正确率、题目完成时间、学习进度", "学生遇阻时动态调整教学材料"],
+                ["项目管理助手", "确保里程碑 X 在 Y 日期前完成", "任务状态、团队沟通记录、资源可用性", "风险预警并给出纠偏建议"],
+                ["自动交易机器人", "风险承受范围内最大化组合收益", "实时行情、当前组合净值、风险阈值指标", "满足条件自动下单，破阈值即调策略"],
+                ["机器人与自动驾驶", "将乘客从 A 点安全运送至 B 点", "周边车辆/行人/信号灯、车速与油电量、路线进度", "实时调整驾驶行为保障安全高效"],
+                ["内容审核系统", "识别并清除平台 X 有害内容", "传入内容分类结果、误报率（FP）/漏报率（FN）", "微调过滤标准或将模糊案例交人工审核"]
+              ]
+            }
+          },
+          {
+            "title": "11.3 实战代码（LangChain + OpenAI 迭代自检编程 Agent）",
+            "summary": "原书给出基于 `langchain_openai` 与 GPT-4o 的完整迭代编程 Agent：接收编码需求与逗号分隔的质量目标清单（如简单易懂、功能正确、处理全面边界情况），在最多 5 轮循环内反复生成、审查并由 LLM 输出严格 `True`/`False` 判断是否达标，最终清理代码块并保存为 `.py` 文件。",
+            "code": "from langchain_openai import ChatOpenAI\n\nllm = ChatOpenAI(model=\"gpt-4o\", temperature=0.3)\n\ndef generate_prompt(use_case: str, goals: list[str], previous_code: str = \"\", feedback: str = \"\") -> str:\n    base = f\"You are an AI coding agent.\\nUse Case: {use_case}\\nYour goals are:\\n\" + \"\\n\".join(f\"- {g}\" for g in goals)\n    if previous_code:\n        base += f\"\\nPreviously generated code:\\n{previous_code}\"\n    if feedback:\n        base += f\"\\nFeedback on previous version:\\n{feedback}\\n\"\n    return base + \"\\nReturn only the revised Python code.\"\n\ndef get_code_feedback(code: str, goals: list[str]) -> str:\n    prompt = f\"You are a Python code reviewer. Goals:\\n\" + \"\\n\".join(f\"- {g}\" for g in goals) + f\"\\nCritique code for clarity, correctness, edge cases:\\n{code}\"\n    return llm.invoke(prompt).content.strip()\n\ndef goals_met(feedback_text: str, goals: list[str]) -> bool:\n    prompt = f\"Goals: {goals}\\nFeedback:\\n\\\"\\\"\\\"{feedback_text}\\\"\\\"\\\"\\nHave the goals been met? Respond with only one word: True or False.\"\n    return llm.invoke(prompt).content.strip().lower() == \"true\"\n\ndef run_code_agent(use_case: str, goals_input: str, max_iterations: int = 5) -> str:\n    goals = [g.strip() for g in goals_input.split(\",\")]\n    previous_code, feedback = \"\", \"\"\n    for i in range(max_iterations):\n        raw_code = llm.invoke(generate_prompt(use_case, goals, previous_code, feedback)).content.strip()\n        code = clean_code_block(raw_code)\n        feedback = get_code_feedback(code, goals)\n        if goals_met(feedback, goals):\n            break  # 达标提前退出\n        previous_code = code\n    return save_code_to_file(add_comment_header(code, use_case), use_case)"
+          },
+          {
+            "title": "11.4 生产级工程坑与多智能体角色分离",
+            "summary": "原书明确警告：上述单脚本仅用于教学演示，离生产就绪仍有距离。最核心的隐患是“同一 LLM 既当运动员又当裁判”，会导致幻觉盲区与虚假通过；作者推荐将关注点拆分为多角色协作团队。",
+            "points": [
+              "误判与幻觉风险：LLM 可能误解目标的真实语义，或产生幻觉把有 Bug 的代码判为 `True`",
+              "同模型自审盲区：同一个模型既写代码又评审代码，极难发现自己思维定势下的方向性错误",
+              "必须执行真实测试：LLM 不会魔法般产出完美代码，监控器应结合真实执行器与单元测试结果，而非仅靠文本自评",
+              "防无限循环兜底：基础监控存在永不收敛风险，必须设置 `max_iterations`、预算或超时硬上限",
+              "作者 Gemini 五角色团队实践：同伴程序员（Peer Programmer，编码与头脑风暴）、代码审查员（Code Reviewer，独立 Prompt 抓错与重构）、文档编写员（Documenter）、测试编写员（Test Writer，补齐单测）、提示词优化器（Prompt Refiner）"
+            ],
+            "tip": "编写独立 Code Reviewer 提示词时，原书建议强制四项职责：指出逻辑/运行时错误、在不牺牲正确性前提下简化重构、引用整洁代码/性能/安全原则解释原因、给出修改前后（before/after）代码对比。"
+          },
+          {
+            "title": "11.5 At a Glance（速览法则）与参考文献",
+            "summary": "一页纸掌握目标设定与监控模式的问题背景、核心解法与选型经验法则。",
+            "table": {
+              "headers": ["维度", "核心总结"],
+              "rows": [
+                ["What（问题背景）", "缺乏明确目标与进度判断机制的 Agent 只能被动执行单步任务，无法自主编排复杂多步流程，也无法感知自己是否正在迈向成功"],
+                ["Why（解决方案）", "显式定义可衡量的 SMART 目标，并建立持续追踪行动、环境状态与工具输出的监控反馈闭环，实现自我评估、路线纠偏与动态重规划"],
+                ["Rule of Thumb（实践法则）", "当 AI 智能体必须在无持续人工干预下自主执行多步骤任务、适应动态环境并可靠达成高层目标时，必须引入本模式"]
+              ]
+            },
+            "links": [
+              {
+                "label": "SMART Goals Framework（Wikipedia）",
+                "url": "https://en.wikipedia.org/wiki/SMART_criteria",
+                "note": "原书第 11 章唯一参考文献：SMART 目标设定标准定义"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在原书第 11 章的 LangChain 迭代编码示例中，为什么 `goals_met()` 要求 LLM 仅返回单个词 `True` 或 `False`？",
+            "options": [
+              "A. 便于代码确定性地解析退出条件，在目标满足时立即中断迭代循环（并配合 `max_iterations` 防止死循环）",
+              "B. 因为 GPT-4o 无法输出超过一个单词的文本",
+              "C. 为了让代码文件体积更小"
+            ],
+            "answer_index": 0,
+            "explanation": "将自由文本评审结果收敛为严格的布尔判定，能让控制流可靠决定继续修订还是提前终止。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么原书指出“单脚本示例并非生产就绪”，并推荐拆分 Peer Programmer、Code Reviewer、Test Writer 等多角色团队？",
+            "options": [
+              "A. 单个脚本不能调用 OpenAI API",
+              "B. 同一个 LLM 既写代码又自审容易陷入盲区与幻觉误判，分离审查与测试角色并结合真实运行测试才能提升客观性与可靠性",
+              "C. 角色越多消耗的 Token 越少"
+            ],
+            "answer_index": 1,
+            "explanation": "关注点分离（独立审查 Agent + 单元测试 Agent + 真实执行验证）能显著缓解同模型自评偏差。"
+          },
+          {
+            "id": "q3",
+            "question": "根据原书总结，在 Google ADK 中实现“目标设定与监控”模式通常依赖哪组机制？",
+            "options": [
+              "A. 目标通过 Agent 指令（instruction）传达，监控通过状态管理（state management）与工具交互（tool interactions）完成",
+              "B. 只能通过手写汇编代码实现",
+              "C. 仅靠调高模型 temperature 参数自动实现"
+            ],
+            "answer_index": 0,
+            "explanation": "原书 Key Takeaways 明确指出 ADK 通过 instruction 定义目标，借助 state management 和 tool interactions 追踪进度。"
+          },
+          {
+            "id": "q4",
+            "question": "在目标设定与监控模式中，一个完备的监控机制需要同时观察哪三类对象？",
+            "options": [
+              "A. 仅观察最终输出字数",
+              "B. 智能体行动（agent actions）、环境状态（environmental states）和工具输出（tool outputs）",
+              "C. 仅观察 GPU 温度与风扇转速"
+            ],
+            "answer_index": 1,
+            "explanation": "只有综合行动、环境状态与工具反馈，监控器才能准确判断进展、发现偏航并触发有效重规划。"
+          }
+        ]
+      }
+    }
+  ]
+}

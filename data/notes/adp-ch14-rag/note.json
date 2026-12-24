@@ -1,0 +1,177 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch14-rag",
+  "title": "第 14 章：知识检索（Knowledge Retrieval / RAG）",
+  "tl_dr": "知识检索（RAG）通过嵌入向量、文档分块、混合检索与向量数据库，将 LLM 从“闭卷记忆”升级为可溯源的“开卷推理”；面对跨文档多跳关联与知识冲突，可进一步演进至 GraphRAG（知识图谱导航）与 Agentic RAG（反思校验、冲突协调、多步分解与实时外搜）。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2014_%20Knowledge%20Retrieval%20(RAG)",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "RAG", "GraphRAG", "Agentic RAG", "LangGraph", "Google ADK"],
+  "reading_minutes": 13,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 2 · 记忆、协议与控制（Ch 08 - 14）",
+  "order": 14,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "RAG 把静态预训练模型变成可接驳企业私有数据与实时信息的开卷推理引擎；而 GraphRAG 与 Agentic RAG 进一步攻克了跨文档关系综合与检索质量校验难题。",
+        "takeaways": [
+          "RAG 底层四原语：高维语义嵌入（Embeddings）+ 语义相似度/距离 + 合理文档分块（Chunking）+ 向量数据库（HNSW 索引）与 BM25+向量的混合检索（Hybrid Search）",
+          "三大范式权衡：Standard RAG 延迟最低、适合单块精准事实；GraphRAG 用实体节点与边解决跨文档多跳推理但建图维护成本高；Agentic RAG 引入推理守门人主动验证时效性、协调冲突、拆解子查询并调用外部实时搜索",
+          "Google ADK 既支持开箱即用的 `google_search` 实时接地，也提供 `VertexAiRagMemoryService` 对接托管 RAG Corpus（可调 `SIMILARITY_TOP_K` 与 `VECTOR_DISTANCE_THRESHOLD`）",
+          "LangChain + LangGraph 实战可将检索与生成拆为 `StateGraph` 的 `retrieve_documents_node` 与 `generate_response_node`，结合 Weaviate 与 `CharacterTextSplitter` 构建可控流式流水线"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "RAG 与 Agentic RAG 架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "离线索引（分块 → 嵌入 → 向量/图库）与在线 Agentic RAG 推理检索闭环",
+        "code": "flowchart TD\n  Docs[\"外部知识库<br/>(文档 / Wiki / 数据库)\"] --> Chunk[\"文档分块 Chunking<br/>(如 500 字符 + 50 重叠)\"]\n  Chunk --> Emb[\"生成语义嵌入 Embeddings\"] --> VDB[\"向量库 / 知识图谱<br/>(HNSW · BM25 混合索引)\"]\n  Q[\"用户查询 Query\"] --> Agent{\"Agentic 推理守门人<br/>(分解子查询 / 选工具)\"}\n  Agent -->|\"内部检索\"| VDB\n  Agent -->|\"知识缺口\"| Web[\"外部实时工具<br/>(如 Google Search API)\"]\n  VDB --> Eval[\"反思校验与冲突协调<br/>(比对元数据/权威性/时效性)\"]\n  Web --> Eval\n  Eval -->|\"上下文充足\"| Aug[\"提示词增强 Augmentation<br/>(原始 Query + 精炼片段)\"] --> LLM[\"LLM 生成带引用的可验证回答\"]\n  Eval -->|\"信息不足/需多步\"| Agent"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（原语 · 演进 · ADK & LangGraph 代码）",
+      "payload": {
+        "items": [
+          {
+            "title": "14.1 RAG 核心技术原语、向量库生态与四大挑战",
+            "summary": "RAG 通过“检索（Retrieval）+ 提示增强（Augmentation）”克服 LLM 训练数据静态过时、缺乏企业私有知识与易产生幻觉的缺陷，并支持可溯源引用（Citations）。",
+            "points": [
+              "嵌入（Embeddings）与语义距离：将文本映射至数百/数千维向量空间，使 `cat` 与 `kitten`、或无共同实词的 `a furry feline companion` 与 `a domestic cat` 保持极小语义距离",
+              "文档分块（Chunking）：按章节/段落/窗口拆分大文档（如将 50 页手册拆为独立“故障排除”与“安装指南”块），避免整篇灌入导致噪声与上下文溢出",
+              "混合检索（Hybrid Search）：融合传统关键词词频算法 BM25（精准字面匹配）与语义向量检索（概念理解），兼得两家之长",
+              "向量数据库与底层索引：基于 HNSW 等算法高效检索百万向量；托管型（Pinecone、Weaviate）、开源型（Chroma DB、Milvus、Qdrant）、传统库扩展（Redis、Elasticsearch、Postgres `pgvector`），底层库常用 Meta FAISS 与 Google ScaNN",
+              "Standard RAG 四大挑战：答案分散跨多块/多文档导致召回不全；噪声块干扰 LLM；难调和矛盾信源；全量预处理与定期同步（如公司 Wiki 更新）带来延迟、算力与 Token 成本"
+            ]
+          },
+          {
+            "title": "14.2 范式演进对比：Standard RAG vs GraphRAG vs Agentic RAG",
+            "summary": "面对跨文档多跳关联、过时文档干扰与多源数据冲突，原书深入剖析了 GraphRAG 与 Agentic RAG 的能力边界与工程权衡。",
+            "table": {
+              "headers": ["范式", "核心机制", "独有优势（原书实例）", "主要代价与挑战"],
+              "rows": [
+                ["Standard RAG", "分块 → 向量/混合检索 → 直接拼装 Prompt 生成", "架构简洁、延迟低、易于快速落地企业 FAQ/单文档问答", "信息分散在多文档时易遗漏；无法自动甄别过时或矛盾片段"],
+                ["GraphRAG", "用知识图谱替代纯向量库，沿实体节点与关系边导航", "擅长跨文档多跳综合（如复杂金融关联公司与市场事件、科研发现基因与疾病关系）", "高质量图谱构建与维护成本极高、灵活性偏低、延迟高于纯向量检索"],
+                ["Agentic RAG", "引入推理智能体主动做质量把关、验证与工具调用", "1) 元数据/时效源验证（弃 2020 博客留 2025 政策）2) 冲突协调（€50k 提案 vs €65k 财报取财报）3) 拆解多步竞品对比子查询 4) 发现内部库缺口自动调用实时 Web 搜索", "工程复杂度、算力成本与多轮延迟显著增加；Agent 自身推理缺陷可能引发死循环或误丢相关证据"]
+              ]
+            }
+          },
+          {
+            "title": "14.3 实战代码一（Google ADK：Google Search 接地与 Vertex AI RAG Corpus）",
+            "summary": "原书给出 Google ADK 的两种开箱即用检索范式：一是直接挂载内置 `google_search` 工具实现公网实时接地；二是通过 `VertexAiRagMemoryService` 接入 Google Cloud Vertex AI 托管 RAG 语料库，精确控制 Top-K 与最大语义距离阈值。",
+            "code": "# 示例 1: 使用内置 Google Search 工具实现实时公网 RAG 接地\nfrom google.adk.tools import google_search\nfrom google.adk.agents import Agent\n\nsearch_agent = Agent(\n    name=\"research_assistant\",\n    model=\"gemini-2.0-flash-exp\",\n    instruction=\"You help users research topics. When asked, use the Google Search tool\",\n    tools=[google_search]\n)\n\n# 示例 2: 接入 Vertex AI 托管 RAG Corpus 实现持久化企业语义检索\nfrom google.adk.memory import VertexAiRagMemoryService\n\nRAG_CORPUS_RESOURCE_NAME = \"projects/your-gcp-project-id/locations/us-central1/ragCorpora/your-corpus-id\"\nSIMILARITY_TOP_K = 5             # 返回最相似的文档块数量\nVECTOR_DISTANCE_THRESHOLD = 0.7  # 允许的最大语义距离（超阈值过滤）\n\nmemory_service = VertexAiRagMemoryService(\n    rag_corpus=RAG_CORPUS_RESOURCE_NAME,\n    similarity_top_k=SIMILARITY_TOP_K,\n    vector_distance_threshold=VECTOR_DISTANCE_THRESHOLD\n)"
+          },
+          {
+            "title": "14.4 实战代码二（LangChain + LangGraph + Weaviate 完整流水线）",
+            "summary": "原书第三段代码完整展示了自建 RAG 流水线：加载文档 → `CharacterTextSplitter(chunk_size=500, chunk_overlap=50)` 切块 → 写入嵌入式 Weaviate 向量库 → 用 LangGraph `StateGraph` 编排 `retrieve` 与 `generate` 双节点并流式执行。",
+            "code": "from typing import List, TypedDict\nfrom langchain_community.document_loaders import TextLoader\nfrom langchain_core.documents import Document\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain_core.output_parsers import StrOutputParser\nfrom langchain_community.embeddings import OpenAIEmbeddings\nfrom langchain_community.vectorstores import Weaviate\nfrom langchain_openai import ChatOpenAI\nfrom langchain.text_splitter import CharacterTextSplitter\nfrom langgraph.graph import StateGraph, END\nimport weaviate\nfrom weaviate.embedded import EmbeddedOptions\n\n# 1. 文档加载、切块与向量入库\ndocuments = TextLoader(\"./state_of_the_union.txt\").load()\nchunks = CharacterTextSplitter(chunk_size=500, chunk_overlap=50).split_documents(documents)\nclient = weaviate.Client(embedded_options=EmbeddedOptions())\nvectorstore = Weaviate.from_documents(client=client, documents=chunks, embedding=OpenAIEmbeddings(), by_text=False)\nretriever = vectorstore.as_retriever()\nllm = ChatOpenAI(model_name=\"gpt-3.5-turbo\", temperature=0)\n\n# 2. 定义 LangGraph 状态与节点\nclass RAGGraphState(TypedDict):\n    question: str\n    documents: List[Document]\n    generation: str\n\ndef retrieve_documents_node(state: RAGGraphState) -> RAGGraphState:\n    docs = retriever.invoke(state[\"question\"])\n    return {\"documents\": docs, \"question\": state[\"question\"], \"generation\": \"\"}\n\ndef generate_response_node(state: RAGGraphState) -> RAGGraphState:\n    template = \"Use retrieved context to answer concisely (max 3 sentences). If unknown, say so.\\nQuestion: {question}\\nContext: {context}\\nAnswer: \"\n    context = \"\\n\\n\".join(doc.page_content for doc in state[\"documents\"])\n    generation = (ChatPromptTemplate.from_template(template) | llm | StrOutputParser()).invoke(\n        {\"context\": context, \"question\": state[\"question\"]}\n    )\n    return {\"question\": state[\"question\"], \"documents\": state[\"documents\"], \"generation\": generation}\n\n# 3. 编排并编译 StateGraph\nworkflow = StateGraph(RAGGraphState)\nworkflow.add_node(\"retrieve\", retrieve_documents_node)\nworkflow.add_node(\"generate\", generate_response_node)\nworkflow.set_entry_point(\"retrieve\")\nworkflow.add_edge(\"retrieve\", \"generate\")\nworkflow.add_edge(\"generate\", END)\napp = workflow.compile()"
+          },
+          {
+            "title": "14.5 典型场景、At a Glance（速览法则）与参考文献",
+            "summary": "RAG 广泛应用于企业搜索问答（HR 政策/技术手册）、客服帮助台（FAQ/工单）、语义级个性化推荐与实时新闻摘要；核心价值在于将 LLM 从“闭卷对话者”转变为“开卷可溯源知识引擎”。",
+            "table": {
+              "headers": ["维度", "核心总结"],
+              "rows": [
+                ["What（问题背景）", "LLM 知识受限于静态预训练数据，缺乏实时信息与企业私有专业细节，容易产生过时或虚假回答"],
+                ["Why（解决方案）", "生成前先检索外部知识库相关片段并增强注入 Prompt，使回答基于可验证事实并支持引用溯源"],
+                ["Rule of Thumb（实践法则）", "凡需基于最新信息、企业专有文档作答，或要求可验证事实与引用溯源的问答、客服与研究系统，均应首选 RAG"]
+              ]
+            },
+            "tip": "选型建议：先用 Hybrid Search（BM25 + 向量）+ 合理分块/阈值过滤跑通 Standard RAG；仅在出现跨文档多跳推理瓶颈时引入 GraphRAG，在存在新旧文档冲突或需动态补查外部工具时升级 Agentic RAG。",
+            "links": [
+              {
+                "label": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks (Lewis et al., 2020)",
+                "url": "https://arxiv.org/abs/2005.11401",
+                "note": "RAG 开山经典论文"
+              },
+              {
+                "label": "Google Cloud Vertex AI RAG Engine Overview",
+                "url": "https://cloud.google.com/vertex-ai/generative-ai/docs/rag-engine/rag-overview",
+                "note": "Google 官方 RAG 引擎架构与文档"
+              },
+              {
+                "label": "Retrieval-Augmented Generation with Graphs (GraphRAG, 2025)",
+                "url": "https://arxiv.org/abs/2501.00309",
+                "note": "基于知识图谱的 GraphRAG 研究论文"
+              },
+              {
+                "label": "RAG: From Theory to LangChain Implementation (Leonie Monigatti)",
+                "url": "https://medium.com/data-science/retrieval-augmented-generation-rag-from-theory-to-langchain-implementation-4e9bd5f6a4f2",
+                "note": "从理论到 LangChain/LangGraph 实战教程"
+              },
+              {
+                "label": "Vertex AI RAG Corpus Management",
+                "url": "https://cloud.google.com/vertex-ai/generative-ai/docs/rag-engine/manage-your-rag-corpus#corpus-management",
+                "note": "Google Cloud RAG 语料库管理指南"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 RAG 检索阶段，为什么工程实践中常采用 Hybrid Search（混合搜索）而非单一的 BM25 或纯向量检索？",
+            "options": [
+              "A. 结合 BM25 的精确关键词词频匹配与向量检索的深层语义理解，同时覆盖字面专有名词与同义改写查询",
+              "B. 因为向量数据库不能存储任何英文单词",
+              "C. 混合搜索不需要对文档进行分块"
+            ],
+            "answer_index": 0,
+            "explanation": "BM25 擅长精确字面命中（如型号、人名、错误码），向量检索擅长语义泛化，二者融合显著提升召回鲁棒性。"
+          },
+          {
+            "id": "q2",
+            "question": "当用户询问“Alpha 项目第一季度预算是多少”，检索同时返回了 50,000 欧元的初始提案和 65,000 欧元的最终财报，哪种 RAG 范式最擅长主动识别并协调此类知识冲突？",
+            "options": [
+              "A. 纯 BM25 关键词检索",
+              "B. Agentic RAG：通过推理守门人比对来源权威性与时效性元数据，优先采信最终财报",
+              "C. 直接增大 `chunk_size` 到 100 万字符"
+            ],
+            "answer_index": 1,
+            "explanation": "Agentic RAG 具备反思源验证、冲突协调、多步分解与外部工具补查四大主动推理能力。"
+          },
+          {
+            "id": "q3",
+            "question": "相比 Standard RAG，GraphRAG 的核心优势与主要工程代价分别是什么？",
+            "options": [
+              "A. 优势是沿实体节点与关系边导航，擅长跨文档多跳信息综合；代价是知识图谱构建维护复杂、成本高且延迟偏高",
+              "B. 优势是零维护成本；代价是不支持金融和科研场景",
+              "C. 两者底层数据结构完全相同，只是名字不同"
+            ],
+            "answer_index": 0,
+            "explanation": "GraphRAG 专为需要深层互联洞察的多跳问题而生，但需承担显著的建图与运维开销。"
+          },
+          {
+            "id": "q4",
+            "question": "在 Google ADK 的 `VertexAiRagMemoryService` 配置中，`VECTOR_DISTANCE_THRESHOLD = 0.7` 的作用是什么？",
+            "options": [
+              "A. 限制每秒最多并发 0.7 个请求",
+              "B. 设定检索结果允许的最大语义距离上限，距离超过该阈值的低相关片段会被过滤，减少噪声干扰 LLM",
+              "C. 将文档强制切分为 0.7 个字符"
+            ],
+            "answer_index": 1,
+            "explanation": "语义距离越小代表越相似；设置距离阈值能有效拦截不相关噪声块，提升生成准确度。"
+          }
+        ]
+      }
+    }
+  ]
+}

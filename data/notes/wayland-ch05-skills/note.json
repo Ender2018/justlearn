@@ -1,0 +1,159 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch05-skills",
+  "title": "第 5 章：Skills 技能系统",
+  "tl_dr": "技能系统将 System Prompt、工具白名单与参数约束打包复用；深入对比 Shannon 代码级 Presets 与 Anthropic 渐进式披露 Agent Skills，并拆解 Multi-Agent 中的 requires_role 编排分叉设计。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC05%E7%AB%A0-Skills%E6%8A%80%E8%83%BD%E7%B3%BB%E7%BB%9F/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Skills", "生产架构"],
+  "reading_minutes": 14,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 2 · 工具与扩展（Ch 03 - 06）",
+  "order": 5,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "技能系统 = System Prompt + 工具白名单 + 参数约束的打包复用；Agent Skills 用“三层渐进式披露”彻底化解 MCP 全量加载导致的上下文爆炸，与 MCP 形成“管道 + 手册”的黄金互补。",
+        "takeaways": [
+          "两条主流路线：框架内置（Shannon Presets，Python 字典管能力边界） vs 跨平台开放标准（Agent Skills，Markdown + YAML 管工作流）",
+          "渐进式披露（Progressive Disclosure）：启动只加载 30–50 Token 元数据，命中才读 SKILL.md，按需加载 reference/scripts",
+          "多智能体关键设计（Shannon）：Presets 管能力权限、Skills 管工作流，Skill 通过 `requires_role` 决定走单 Agent 执行还是 DAG 拆解并行"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "渐进式披露与编排分叉",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Agent Skills 三层渐进式披露 & Multi-Agent 的 requires_role 编排分叉",
+        "code": "flowchart TD\n  L1[\"第 1 层：元数据层<br/>启动仅加载 name + description (~40 tokens/skill)\"] -->|\"请求匹配\"| L2[\"第 2 层：内容层<br/>按需加载完整 SKILL.md (<5k tokens)\"]\n  L2 -->|\"按需引用\"| L3[\"第 3 层：扩展层<br/>reference.md / examples/ / scripts/\"]\n  L2 --> Role{\"声明 requires_role?\"}\n  Role -->|\"是（如 critic）\"| Single[\"绑定对应 Preset 能力边界<br/>跳过拆解，单 Agent 贯通执行\"]\n  Role -->|\"否\"| Multi[\"Orchestrator 拆解子任务<br/>走 DAG 多 Agent 并行协作\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（5.1 - 5.14）",
+      "payload": {
+        "items": [
+          {
+            "title": "5.1 & 5.2 Shannon Presets 注册表与安全降级细节",
+            "summary": "代码审查 Agent 拿去做市场研究完全不行——Prompt 和工具白名单都不对。Shannon 用 `roles/presets.py` 打包 system_prompt、allowed_tools 与 caps（max_tokens/temperature）。",
+            "points": [
+              "get_role_preset 四重防御：大小写不敏感、旧名 alias_map 向后兼容、找不到安全降级为 generalist、必须 `.copy()` 返回副本（防某次请求篡改全局字典污染后续请求）",
+              "复杂 Preset（deep_research_agent）亮点：时间感知、渐进式广→窄搜索、硬性工具调用次数上限（简单 2–3 次/复杂 ≤5 次）、认知诚实（承认不确定、呈现冲突观点）",
+              "领域专家 Preset 支持 `provider_override`、`preferred_model`、`${variable}` 模板渲染、运行时动态注入当前日期/目标语言，以及通过 try/except optional import 实现 Vendor Adapter 隔离与优雅降级"
+            ]
+          },
+          {
+            "title": "5.10 为什么需要 Agent Skills？解决 MCP 上下文爆炸",
+            "summary": "GitHub 官方 MCP（93 工具 ≈ 55k tokens）+ Task Master（59 工具 ≈ 45k tokens），没干活上下文已用掉 89%。Skills 通过“渐进式披露”像组织良好的手册一样按需加载。",
+            "table": {
+              "headers": ["对比维度", "MCP（连接协议）", "Agent Skills（工作流标准）"],
+              "rows": [
+                ["形象类比", "“管道”——连外部系统 API", "“手册”——教 Agent 如何按流程用好工具"],
+                ["加载方式", "传统启动全量塞入所有工具 Schema", "三层渐进式披露（元数据 → SKILL.md → 附录/脚本）"],
+                ["上下文成本", "几十个工具动辄消耗 50k+ tokens", "装几百个 Skill 启动仅需几千 tokens"]
+              ]
+            }
+          },
+          {
+            "title": "5.11 & 5.12 Agent Skills 目录规范与高级特性",
+            "summary": "一个 Skill 就是一个以 `SKILL.md` 为入口的目录，支持 YAML Frontmatter 权限与调用控制、变量替换、命令注入和可执行脚本。",
+            "code": "---\nname: code-review\ndescription: 审查代码找出安全、逻辑与可维护性问题\nallowed-tools: Read, Grep, Glob\ndisable-model-invocation: false # 设为 true 仅允许用户 /命令 手动触发（适合部署等副作用操作）\nuser-invocable: true            # 设为 false 仅允许模型自动加载（适合背景规范）\ncontext: fork                   # 可选：在独立子代理中运行\n---\n修复 Issue $ARGUMENTS，当前变更：!`gh pr diff`",
+            "points": [
+              "注意 `allowed-tools` 在 Claude Code 中只是“预批准免弹窗确认”，不会禁用其他工具",
+              "`$ARGUMENTS` 支持把 `/fix-issue 123` 参数注入正文；``!`command` `` 语法可在加载前执行命令动态注入上下文"
+            ]
+          },
+          {
+            "title": "5.14 Multi-Agent 编排分叉：Presets 管能力，Skills 管工作流",
+            "summary": "在多智能体系统中，如何判断任务该交给单专家一气呵成（如代码审查/TDD）还是拆给多 Agent 并行（如领域调研）？Shannon 的答案是让 Skill 自己通过 `requires_role` 声明。",
+            "points": [
+              "声明了 `requires_role`（如 `critic`）→ 跳过 LLM 任务拆解，绑定只读 Preset 能力边界，单 Agent 按 Skill 三阶段贯通执行",
+              "未声明 `requires_role` → Orchestrator 正常拆分子任务走 DAG 多 Agent 并行",
+              "能力与流程解耦：同一个只读 `critic` Preset 可自由搭配 `code-review`、`architecture-review`、`dependency-audit` 多个 Skill"
+            ],
+            "links": [
+              {
+                "label": "Shannon roles/presets.py（Presets 注册表源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/roles/presets.py",
+                "note": "看 Presets 结构、别名映射与安全降级"
+              },
+              {
+                "label": "Shannon Go Skills 编排源码",
+                "url": "https://github.com/Kocoro-lab/Shannon/tree/main/go/orchestrator/internal/skills",
+                "note": "看 Go 编排层如何解析 Skill 与 requires_role"
+              },
+              {
+                "label": "Agent Skills 官方开放标准 (agentskills.io)",
+                "url": "https://agentskills.io/",
+                "note": "跨平台 Agent Skills 规范与生态"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "Agent Skills 解决“装了几十个工具就把上下文撑爆”的核心机制是什么？",
+            "options": [
+              "A. 渐进式披露：启动仅加载极短的 name/description 元数据，命中需求时才按需加载完整 SKILL.md 与附件",
+              "B. 把所有文档压缩成 zip 二进制喂给模型",
+              "C. 禁止使用任何外部工具"
+            ],
+            "answer_index": 0,
+            "explanation": "三层渐进式披露让几百个 Skill 的启动开销仅几千 tokens，大幅释放上下文空间。"
+          },
+          {
+            "id": "q2",
+            "question": "在 Shannon 的 `get_role_preset` 实现中，为什么返回字典时必须调用 `.copy()`？",
+            "options": [
+              "A. Python 字典不支持直接 return",
+              "B. 防止单次请求动态修改配置时污染全局 `_PRESETS` 字典，影响后续所有请求",
+              "C. 为了让内存占用翻倍"
+            ],
+            "answer_index": 1,
+            "explanation": "返回浅/深拷贝可避免请求间的隐蔽状态污染，是服务端的经典防坑点。"
+          },
+          {
+            "id": "q3",
+            "question": "对于“生产环境一键部署”这类高风险副作用 Skill，Frontmatter 里最适合设置哪个字段？",
+            "options": [
+              "A. `disable-model-invocation: true`（禁止模型擅自触发，仅允许用户手动 /命令 调用）",
+              "B. `user-invocable: false`（隐藏菜单只让模型自己偷偷跑）",
+              "C. 不写 description 也不做任何限制"
+            ],
+            "answer_index": 0,
+            "explanation": "高危副作用操作应禁止模型自动触发，把触发权牢牢留在人类手里。"
+          },
+          {
+            "id": "q4",
+            "question": "在 Shannon 多智能体编排中，Presets 和 Skills 各自承担什么职责？",
+            "options": [
+              "A. 两者完全重复，随便删一个都行",
+              "B. Presets 管能力与工具权限边界，Skills 管具体工作流步骤，并通过 `requires_role` 自由组合",
+              "C. Presets 写前端 CSS，Skills 写数据库 SQL"
+            ],
+            "answer_index": 1,
+            "explanation": "能力边界与工作流解耦后，同一个只读 Preset 可安全复用在多种审查类 Skill 上。"
+          }
+        ]
+      }
+    }
+  ]
+}

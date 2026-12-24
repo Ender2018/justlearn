@@ -1,0 +1,157 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch20-prioritization",
+  "title": "第 20 章：优先级排序（Prioritization）",
+  "tl_dr": "优先级排序让智能体在多任务并发、目标冲突与资源受限的动态环境中，依据紧急性、重要性、依赖关系、资源就绪度、成本效益与用户偏好对任务/子目标/行动进行评估排序，并支持随环境变化动态重排；原书通过 LangChain ReAct 项目经理智能体 + Pydantic 工具校验实战演示了任务创建、优先级映射（P0/P1/P2）与缺省兜底分配。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2020_%20Prioritization",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["Agentic Design Patterns", "Prioritization", "LangChain", "ReAct", "Task Scheduling"],
+  "reading_minutes": 9,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 3 · 协作、推理与治理（Ch 15 - 21）",
+  "order": 20,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "优先级排序是智能体从“被动脚本”跃升为“主动战略决策者”的分水岭：在资源有限、目标冲突时决定先做什么、延后什么，并随新事件动态重排。",
+        "takeaways": [
+          "四大核心组件：标准定义（紧急性/重要性/依赖/资源可用性/成本收益/用户偏好）→ 任务评估（规则或 LLM 评分推理）→ 调度与选择逻辑（队列或规划器）→ 动态重新优先级排序（响应突发事件与临近 DDL）",
+          "三个作用层级：高层战略目标排序（选总目标）→ 计划内子任务排序（排执行序）→ 即时行动选择（从当前可选动作中择优）",
+          "七大高价值落地领域：客服工单分级（宕机高于重置密码）、云计算峰谷调度、自动驾驶安全优先（避撞刹车高于车道保持）、金融交易排序、敏捷项目管理、网络安全告警分级与个人助理日程编排",
+          "LangChain ReAct 实战范式：将内存任务管理器封装为带 Pydantic `args_schema` 校验的 4 个工具，在 System Prompt 中固化“先建任务取 ID → 语义映射 P0/P1/P2 与指派人 → 信息缺失时应用合理默认值（P1 + Worker A）→ 列出终态”的工作流"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "优先级评估与动态重排循环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "多维度评估、分层调度与环境变化触发动态重排的智能体优先级决策闭环",
+        "code": "flowchart TD\n  In[\"并发任务 / 冲突目标 / 外部事件\"] --> Criteria[\"1. 标准定义<br/>(紧急性 / 重要性 / 依赖 / 资源 / 成本收益 / 偏好)\"]\n  Criteria --> Eval[\"2. 任务评估<br/>(规则引擎或 LLM 语义打分 → P0 / P1 / P2)\"]\n  Eval --> Sched[\"3. 调度与选择逻辑<br/>(高层目标 / 子任务排序 / 即时行动队列)\"]\n  Sched --> Exec[\"执行最高优先级任务并分配执行者\"]\n  Exec --> Env{\"4. 环境是否变化?<br/>(突发故障 / DDL 逼近 / 资源变动)\"}\n  Env -->|\"是: 动态重新优先级排序\"| Eval\n  Env -->|\"否\"| Next[\"按序推进并输出最新任务清单\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（4 大核心板块）",
+      "payload": {
+        "items": [
+          {
+            "title": "20.1 优先级排序的四大支柱与三大作用层级",
+            "summary": "当智能体面对多重需求、有限算力与冲突目标时，缺乏排序机制会导致严重延迟或关键目标失败。原书将优先级排序抽象为 4 个核心要素与 3 个决策层级：",
+            "table": {
+              "headers": ["核心要素 / 层级", "具体内涵", "工程实现方式"],
+              "rows": [
+                ["1. 标准定义（Criteria）", "紧急性、重要性、前置依赖、资源就绪度、成本/收益比、用户偏好", "显式规则权重表或 System Prompt 评估准则"],
+                ["2. 任务评估（Evaluation）", "逐项衡量候选任务与各项标准的匹配程度", "确定性规则打分、启发式公式或 LLM 语义推理"],
+                ["3. 调度选择（Scheduling）", "依据评分选出最优下一步动作或完整执行序列", "优先级队列（Priority Queue）或高层规划组件"],
+                ["4. 动态重排（Dynamic Re-prioritization）", "新关键事件涌现或截止日期临近时实时调整顺位", "事件驱动重算循环，确保高响应性与环境自适应"],
+                ["三层决策粒度", "高层目标排序 → 计划子任务排序 → 即时行动选择", "类比人类团队管理者综合全员输入进行战略与战术排期"]
+              ]
+            }
+          },
+          {
+            "title": "20.2 七大真实行业应用与决策冲突仲裁",
+            "summary": "在真实生产系统中，优先级排序直接决定了安全底线、SLA 达标率与资金/算力回报：",
+            "points": [
+              "自动化客户支持：系统宕机报告等紧急故障严格高于密码重置等日常工单，同时可结合高价值客户（VIP）权重加成",
+              "云计算资源调度：高峰期优先保障核心业务应用算力，将低紧急度离线批处理作业推迟至非高峰谷段以压缩云成本",
+              "自动驾驶系统：安全绝对优先——为避免碰撞执行紧急刹车，优先级永远高于保持车道居中或优化燃油经济性",
+              "金融量化交易：综合实时市场行情、风险承受度、利润率与突发新闻排序下单，抢占高优先级交易窗口",
+              "敏捷项目管理：依据截止日期、任务依赖、团队成员空闲度与战略价值动态排布看板任务",
+              "网络安全运维（SOC）：按威胁严重性、潜在爆炸范围与受损资产关键度对海量流量告警分级，第一时间处置高危入侵",
+              "个人助理 AI：结合用户定义的重要度、临近日程与当前场景上下文编排日历、提醒与通知降噪"
+            ]
+          },
+          {
+            "title": "20.3 LangChain ReAct 项目经理智能体实战代码",
+            "summary": "原书用 `SuperSimpleTaskManager`（O(1) 字典索引 + Pydantic `model_copy` 类型安全更新）配合 LangChain `create_react_agent`、`AgentExecutor`（开启 `handle_parsing_errors=True`）与 `ConversationBufferMemory` 构建了项目管理智能体。即便用户输入模糊（未给优先级和负责人），智能体也会按 Prompt 规范自动应用合理默认值（`P1` + `'Worker A'`）。",
+            "code": "from pydantic import BaseModel, Field\nfrom langchain_openai import ChatOpenAI\nfrom langchain_core.tools import Tool\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain.agents import AgentExecutor, create_react_agent\nfrom langchain.memory import ConversationBufferMemory\n\nclass Task(BaseModel):\n    id: str\n    description: str\n    priority: str | None = None      # P0, P1, P2\n    assigned_to: str | None = None\n\nclass PriorityArgs(BaseModel):\n    task_id: str = Field(description=\"e.g., 'TASK-001'\")\n    priority: str = Field(description=\"Must be one of: 'P0', 'P1', 'P2'\")\n\n# 4 个核心工具：create_new_task / assign_priority_to_task / assign_task_to_worker / list_all_tasks\n# System Prompt 固化 4 步决策流：\n# 1) 先调用 create_new_task 获取 task_id\n# 2) 将 'urgent'/'ASAP'/'critical' 映射为 P0，提取指定负责人\n# 3) 缺失优先级或负责人时默认设 P1 并分配给 'Worker A'\n# 4) 最后调用 list_all_tasks 展示完整终态\nllm = ChatOpenAI(temperature=0.5, model=\"gpt-4o-mini\")\npm_agent = create_react_agent(llm, pm_tools, pm_prompt_template)\npm_agent_executor = AgentExecutor(\n    agent=pm_agent, tools=pm_tools, verbose=True, handle_parsing_errors=True,\n    memory=ConversationBufferMemory(memory_key=\"chat_history\", return_messages=True),\n)"
+          },
+          {
+            "title": "20.4 At a Glance 速览法则、工程坑与原书参考文献",
+            "summary": "What：多目标冲突与有限资源下，缺乏排序会让智能体低效、延误甚至错失主目标；Why：通过显式评估准则 + 排序调度 + 动态重排，使智能体聚焦最关键且最及时的行动；Rule of Thumb：凡需在动态环境中于资源约束下自主管理多个冲突任务或目标的系统均应引入此模式。",
+            "tip": "工程避坑：（1）工具入参必须用 Pydantic `args_schema` 做枚举校验（如仅允许 `P0`/`P1`/`P2`）并在工具函数内做防御式检查，防止 LLM 编造 `P99` 或 `High` 等非法优先级；（2）对多依赖任务切忌只看紧急性而忽略前置依赖，否则高优子任务会因前置条件未就绪而空转阻塞；（3）生产中建议将内存字典替换为持久化数据库/优先级队列，并设置最大重排频率防止“优先级抖动（Thrashing）”。",
+            "links": [
+              {
+                "label": "Examining the Security of AI in Project Management (IRE Journals)",
+                "url": "https://www.irejournals.com/paper-details/1706160",
+                "note": "信息系统项目中 AI 驱动进度调度与资源分配案例研究"
+              },
+              {
+                "label": "AI-Driven Decision Support Systems in Agile Software Project Management (MDPI)",
+                "url": "https://www.mdpi.com/2079-8954/13/3/208",
+                "note": "敏捷软件项目管理中增强风险缓解与资源分配的 AI 决策支持系统"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在优先级排序模式的四大核心要素中，“动态重新优先级排序（Dynamic Re-prioritization）”解决的核心问题是什么？",
+            "options": [
+              "A. 在程序启动前把任务顺序永久写死在配置文件里",
+              "B. 当环境发生实时变化（如突发关键故障或截止日期临近）时，允许智能体动态调整既有任务顺位以保持适应性与响应性",
+              "C. 随机打乱任务列表以增加探索趣味性",
+              "D. 自动删除所有 P2 级别的低优先级任务"
+            ],
+            "answer_index": 1,
+            "explanation": "动态重排确保智能体在开放、变化的真实环境中不被过时计划绑架，能够即时响应更高优的新事件。"
+          },
+          {
+            "id": "q2",
+            "question": "在原书的 LangChain 项目经理智能体实战中，当用户提出模糊需求“Review marketing website content”（未说明紧急程度与负责人）时，智能体会如何处理？",
+            "options": [
+              "A. 直接报错退出并拒绝创建任务",
+              "B. 先调用 `create_new_task` 获取 `task_id`，再按 Prompt 规定的缺省策略赋予 `P1` 优先级并指派给 `'Worker A'`，最后调用 `list_all_tasks` 输出终态",
+              "C. 自动把该任务设为最高紧急度 P0 并广播给全员",
+              "D. 跳过创建任务步骤直接列出空列表"
+            ],
+            "answer_index": 1,
+            "explanation": "在 System Prompt 中明确配置合理缺省值（P1 + Worker A）与严格工具调用顺序（先建任务取 ID 再更新），能避免面对模糊输入时卡死或报错。"
+          },
+          {
+            "id": "q3",
+            "question": "以下哪组案例准确体现了“安全/关键性优先于常规效率优化”的优先级排序原则？",
+            "options": [
+              "A. 自动驾驶中为避免碰撞而紧急刹车，优先于保持车道居中或优化燃油经济性",
+              "B. 客服系统中优先回复密码重置，把核心系统宕机报告排到最后",
+              "C. 云计算高峰期优先跑低紧急度离线批处理，暂停线上核心交易应用",
+              "D. 网络安全运维优先处理低危信息提示，忽略高危入侵告警"
+            ],
+            "answer_index": 0,
+            "explanation": "自动驾驶避撞刹车属于生命安全级最高优先级，必然凌驾于舒适性、车道纪律与能耗优化之上。"
+          },
+          {
+            "id": "q4",
+            "question": "在 `SuperSimpleTaskManager` 与 LangChain 工具定义中，原书为何同时使用 `Task.model_copy(update=...)` 与 `args_schema=PriorityArgs`？",
+            "options": [
+              "A. 为了降低 Python 运行速度",
+              "B. `args_schema` 利用 Pydantic 规范并校验 LLM 传入的工具参数，`model_copy` 实现类型安全的不可变风格任务状态更新",
+              "C. 因为 LangChain 不允许使用字典存储任务",
+              "D. 为了自动把任务同步到 Jira 服务器"
+            ],
+            "answer_index": 1,
+            "explanation": "Pydantic 参数模式与类型安全更新共同防止 LLM 输出非法字段或格式错误污染任务状态。"
+          }
+        ]
+      }
+    }
+  ]
+}

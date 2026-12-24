@@ -1,0 +1,237 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-appendix-a-glossary",
+  "title": "附录 A：术语表 (Terminology Glossary)",
+  "tl_dr": "全书 56 个核心 AI Agent 术语中英对照速查手册：按 Agent 基础、推理模式、多 Agent 编排、上下文记忆、成本治理、容错可观测、安全合规七大领域完整收录，附定义、章节索引、实战示例与技术栈映射。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E9%99%84%E5%BD%95A-%E6%9C%AF%E8%AF%AD%E8%A1%A8",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "术语表", "Glossary", "架构速查"],
+  "reading_minutes": 15,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "附录 · 速查与选型指南（A - C）",
+  "order": 46,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "本附录完整收录全书 56 个高频核心术语（A–W 字母序），建立从单体推理、工具扩展到多 Agent 编排、生产容错与安全治理的统一词汇表。",
+        "takeaways": [
+          "覆盖 10 大主题域：Agent 基础、推理模式、多 Agent、扩展机制、上下文记忆、生产架构、安全合规、成本优化、容错机制、前沿实践",
+          "每个术语均提供精准中文定义、英文原名、对应原书章节、生产级示例与关联术语，支持按主题与按技术栈双维度检索",
+          "时效性提示（2026-01）：MCP（Model Context Protocol）规范仍在快速演进，传输层与能力更新需以官方最新规范为准"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "56 术语知识图谱",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "AI Agent 全书 56 个核心术语按架构层级与主题域的映射关系",
+        "code": "flowchart TD\n  Core[\"Agent 核心与扩展（11 词）<br/>Agent · Prompt · ReAct · Tool Use · Function Calling<br/>LLM Service · Streaming · MCP · Skills · Hooks · Plugins\"]\n  Reason[\"推理范式与前沿实践（8 词）<br/>CoT · ToT · Planning · Reflection · Debate<br/>Computer Use · Agentic Coding · Background Agent\"]\n  Multi[\"多 Agent 编排与工作流（10 词）<br/>Multi-Agent · Orchestrator · Supervisor · Handoff · P2P<br/>DAG · Workflow · Async Workflow · Temporal · Deterministic Replay\"]\n  Mem[\"上下文、记忆与检索（8 词）<br/>Token · Context Window · Session · Memory<br/>Summarization · RAG · Embedding · Vector Database\"]\n  Cost[\"成本治理与网关（6 词）<br/>API Gateway · Token Budget · Cost Optimization<br/>Rate Limiting · Batch Processing · Caching\"]\n  Rel[\"容错、幂等与可观测（9 词）<br/>Idempotency · Error Handling · Fallback · Circuit Breaker · Backpressure<br/>Observability · Logging · Metrics · Tracing\"]\n  Sec[\"安全护栏与沙箱隔离（4 词）<br/>Guardrails · OPA · Sandbox · WASI\"]\n\n  Core --> Reason\n  Core --> Mem\n  Reason --> Multi\n  Multi --> Cost\n  Multi --> Rel\n  Multi --> Sec"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全量 56 术语分类速查表",
+      "payload": {
+        "items": [
+          {
+            "title": "一、Agent 核心基础与扩展机制（11 词）",
+            "summary": "涵盖智能体本体、提示词与 ReAct 循环、函数/工具调用、LLM 服务层、流式输出，以及 MCP、Skills、Hooks、Plugins 四大扩展机制。",
+            "table": {
+              "headers": ["术语（中英对照）", "核心定义", "相关章节", "实战示例与关联术语"],
+              "rows": [
+                ["Agent（智能体）", "能够感知环境、自主决策并采取行动以实现目标的软件实体；在 LLM 时代通过大模型推理并调用工具与环境交互", "第 1、2、14 章", "客服 Agent 接收问题→查知识库→调订单 API→生成回复；关联：ReAct、Tool Use、Multi-Agent"],
+                ["Prompt（提示词）", "发送给 LLM 的输入文本，包含指令、示例、上下文和问题，是控制 Agent 行为的核心界面", "第 2、12 章", "`你是专业客服 Agent。用户问题：{question}。参考：{context}`；关联：CoT、ReAct"],
+                ["ReAct（推理-行动循环 / Reason-Act Loop）", "Agent 循环执行「推理 → 行动 → 观察」的决策模式，LLM 生成推理过程与下一步行动，执行后观察结果", "第 2、3 章", "思考查天气→调 `weather_api`→观察北京 15°C→回答用户；关联：Agent、Tool Use"],
+                ["Tool Use（工具调用）", "Agent 通过调用外部工具（API、数据库、计算器等）扩展能力的机制，是 Agent 与环境交互的核心方式", "第 3、4 章", "调用 `search_api(\"MCP latest spec\")` 或 `calculator(23*47)`；关联：Function Calling、MCP"],
+                ["Function Calling（函数调用）", "LLM 根据对话生成结构化的函数调用请求，由系统执行并返回结果，是 Tool Use 的标准化实现方式", "第 3、4 章", "用户问北京天气，LLM 返回 `get_weather(city=\"北京\")`；关联：Tool Use、ReAct"],
+                ["LLM Service（LLM 服务层）", "封装多个 LLM Provider 调用、工具选择与执行的服务层，统一 API 并处理认证、重试、缓存等通用逻辑", "第 3、21 章", "Shannon Python 服务层支持 OpenAI、Anthropic、Azure 统一返回；关联：Agent、Function Calling"],
+                ["Streaming（流式响应）", "LLM 逐步生成内容、客户端实时接收部分结果的模式，改善用户体验并减少首字延迟", "第 3、22 章", "ChatGPT 式逐字输出，无需等待完整响应；关联：Asynchronous Workflow"],
+                ["MCP（模型上下文协议 / Model Context Protocol）", "标准化 LLM 与外部数据源、工具连接的开放协议，定义资源、工具和提示词的发现与调用规范（⚠️ 2026-01 规范仍在快速演进）", "第 4、5 章", "通过 MCP Server 暴露 Google Drive 文件供列出、读取和搜索；关联：Tool Use、Skills"],
+                ["Skills（技能）", "可复用的 Agent 能力模块，封装特定领域的提示词、工具和工作流，可跨 Agent 共享和组合", "第 5 章", "`code_review` 技能封装代码分析提示词、静态检查与格式化工具；关联：Plugins、MCP"],
+                ["Hooks（钩子）", "在 Agent 执行流程特定时刻触发的事件回调机制，用于日志记录、监控、审计或自定义逻辑注入", "第 6、29 章", "`before_tool_call` 记录工具名与参数，`after_llm_response` 过滤敏感信息；关联：Plugins、Observability"],
+                ["Plugins（插件）", "封装特定能力的可插拔模块，通过标准接口扩展 Agent 功能，支持热加载和版本管理", "第 29 章", "安装 Slack 插件后可发消息、建频道、拉历史记录；关联：Skills、Hooks、MCP"]
+              ]
+            },
+            "links": [
+              {
+                "label": "MCP 最新官方规范（Model Context Protocol）",
+                "url": "https://modelcontextprotocol.io/specification/latest",
+                "note": "原文 2026-01 时效性提示推荐查阅传输层与能力更新"
+              }
+            ]
+          },
+          {
+            "title": "二、推理模式与前沿实践（8 词）",
+            "summary": "覆盖从基础思维链到高级规划、反思、思维树、多方辩论五大推理范式，以及 Computer Use、Agentic Coding 和后台 Agent 三大前沿落地形态。",
+            "table": {
+              "headers": ["术语（中英对照）", "核心定义", "相关章节", "实战示例与关联术语"],
+              "rows": [
+                ["Chain-of-Thought（思维链 / CoT）", "让 LLM 生成中间推理步骤、逐步解决复杂问题的 Prompt 技术，提高推理准确性和可解释性", "第 12、17 章", "算 23×47 输出 `20×47=940, 3×47=141, 940+141=1081`；关联：ToT、Reflection"],
+                ["Planning（规划）", "Agent 在执行前制定分步计划的推理模式，将复杂目标分解为可执行的子任务序列", "第 10 章", "组织团建拆解为 1.定日期 2.订场地 3.发邀请；关联：ReAct、ToT"],
+                ["Reflection（反思）", "Agent 评估自身输出质量、识别错误并改进的自我优化模式，通过多轮迭代提升准确性", "第 11 章", "生成代码后自检语法错误与测试覆盖率并修复；关联：CoT、Debate"],
+                ["Tree-of-Thoughts（思维树 / ToT）", "将问题解空间建模为树，探索多条推理路径，通过回溯和剪枝找到最优解的高级推理模式", "第 17 章", "解数学题尝试 3 种方法各展开 2 步，评估选最佳路径；关联：CoT、Planning"],
+                ["Debate（辩论模式 / Debate Pattern）", "多个 Agent 持不同观点进行多轮辩论，通过对抗性讨论提高决策质量的推理模式", "第 18 章", "法律 Agent 分饰原告、被告、法官辩论合同条款；关联：Multi-Agent、Reflection"],
+                ["Computer Use（计算机使用）", "Agent 通过操作浏览器、桌面应用或命令行工具与计算机环境交互的能力，实现自动化 RPA 与复杂执行", "第 28 章", "打开浏览器登录系统、填表单、上传文件并截图确认；关联：Tool Use、Agentic Coding"],
+                ["Agentic Coding（Agent 编程）", "由 AI Agent 自主完成代码生成、调试、测试和部署的编程范式，理解需求并迭代优化", "第 29 章", "描述「添加用户认证」，Agent 自动写代码、写测试、提 PR；关联：Computer Use、Reflection"],
+                ["Background Agent（后台 Agent）", "在后台持续运行的 Agent，执行定时任务、监控事件或处理异步请求，无需实时用户交互", "第 30 章", "每小时自动抓取竞品信息、分析趋势、生成周报发邮件；关联：Async Workflow、Temporal"]
+              ]
+            }
+          },
+          {
+            "title": "三、多 Agent 协作与持久化工作流（10 词）",
+            "summary": "定义多智能体系统的拓扑、调度、交接与点对点通信模式，以及支撑长时可靠执行的异步工作流、DAG、Temporal 与确定性重放机制。",
+            "table": {
+              "headers": ["术语（中英对照）", "核心定义", "相关章节", "实战示例与关联术语"],
+              "rows": [
+                ["Multi-Agent（多智能体系统）", "多个 Agent 协作完成复杂任务的系统架构，Agent 之间可并行、串行或动态交互", "第 13、14、16 章", "电商场景下搜索、推荐、客服 Agent 协同处理购物流程；关联：Orchestrator、DAG"],
+                ["Orchestrator（编排器）", "协调多个 Agent 执行复杂工作流的控制层，负责路由、调度、结果聚合和错误处理", "第 13、21 章", "Shannon Go Orchestrator 按 DAG 并行调用 3 个 Agent 并汇总；关联：DAG、Multi-Agent"],
+                ["Supervisor（监督者模式 / Supervisor Pattern）", "一个 Agent 作为协调者，分配任务给专业 Agent 并汇总结果的多 Agent 架构模式", "第 13 章", "Supervisor 将写文章拆解为研究、写作、校对派发给三专员；关联：Orchestrator、Handoff"],
+                ["Handoff（任务交接）", "一个 Agent 将任务转交给另一个更专业 Agent 的协作模式，常见于多 Agent 责任分工", "第 16 章", "通用 Agent 识别退款诉求后交接给退款专员 Agent；关联：Multi-Agent、Orchestrator"],
+                ["P2P（点对点通信 / Peer-to-Peer）", "Agent 之间直接通信、无需中心化编排器的协作模式，适合动态、自组织多 Agent 场景", "第 16 章", "研究 Agent 自主发现并请求分析 Agent 提供数据；关联：Multi-Agent、Handoff"],
+                ["DAG（有向无环图 / Directed Acyclic Graph）", "节点代表任务、边代表依赖关系的图结构，用于定义多 Agent 工作流的执行顺序", "第 14、21 章", "搜索(A)→并行分析(B、C)→综合(D 依赖 B、C)；关联：Orchestrator、Temporal"],
+                ["Workflow（工作流）", "定义任务执行顺序、依赖关系和错误处理的流程编排，用于组织多步骤任务", "第 14、21 章", "电商订单工作流：验库存→扣款→发货→发通知；关联：DAG、Temporal"],
+                ["Asynchronous Workflow（异步工作流）", "任务执行不阻塞调用方，通过回调、消息队列或轮询获取结果的工作流模式，适合长时任务", "第 21、22 章", "提交研究任务立即返回 `task_id`，后台执行并供定期轮询进度；关联：Temporal、Background Agent"],
+                ["Temporal（工作流引擎）", "分布式、持久化的工作流引擎，支持长时间运行任务、确定性重放和自动重试", "第 21 章", "「每日报告」工作流即使服务重启也能从断点继续执行；关联：DAG、Orchestrator"],
+                ["Deterministic Replay（确定性重放）", "工作流引擎在失败后从检查点重新执行、保证相同输入产生相同结果的机制，是 Temporal 核心特性", "第 21 章", "执行到第 5 步崩溃，Temporal 重放时跳过已完成的 1–4 步；关联：Temporal、Async Workflow"]
+              ]
+            }
+          },
+          {
+            "title": "四、上下文、记忆与检索增强（8 词）",
+            "summary": "围绕 LLM Token 与上下文窗口限制，构建从短期会话、摘要压缩到向量嵌入、向量数据库与 RAG 的完整记忆检索体系。",
+            "table": {
+              "headers": ["术语（中英对照）", "核心定义", "相关章节", "实战示例与关联术语"],
+              "rows": [
+                ["Token（令牌）", "LLM 处理的文本最小单位，约 0.75 个英文单词或 0.5 个中文字符；计费与上下文窗口均以 Token 计量", "第 2、23 章", "文本 `Hello World` 约等于 2 个 Token；关联：Context Window、Token Budget"],
+                ["Context Window（上下文窗口）", "LLM 一次能够处理的最大 Token 数量，包含输入提示词、历史对话和输出内容", "第 7、9 章", "128K Token 窗口约可装下 96,000 个英文单词；关联：Token、Summarization"],
+                ["Session（会话）", "用户与 Agent 的一次完整交互过程，包含多轮对话和上下文，可持久化以支持跨次对话", "第 7、9 章", "对话历史、偏好设置、未完成任务均绑定到同一 `session_id`；关联：Memory、Context Window"],
+                ["Memory（记忆系统）", "Agent 存储和检索历史信息的机制，含短期记忆（当前会话）、长期记忆（持久化）和语义记忆（知识图谱）", "第 7、8、9 章", "用户说「上次提到的项目」，Agent 从 Session 检索理解指代；关联：Session、RAG"],
+                ["Summarization（摘要压缩）", "将长文本压缩为简短摘要的技术，用于应对上下文窗口限制并降低 Token 成本", "第 7 章", "将 1000 轮对话压缩为「用户咨询退款流程，已解决」；关联：Context Window、Memory"],
+                ["RAG（检索增强生成 / Retrieval-Augmented Generation）", "在生成回复前先检索相关文档，将检索结果作为上下文提供给 LLM 的技术", "第 8、19 章", "用户问退货政策，向量搜索命中文档后由 LLM 生成答案；关联：Embedding、Vector Database"],
+                ["Embedding（向量嵌入）", "将文本转换为高维向量的数值表示以捕获语义信息，用于相似度搜索、聚类和 RAG", "第 8、19 章", "「机器学习」转换为 1536 维向量 `[0.23, -0.45, ...]`；关联：RAG、Vector Database"],
+                ["Vector Database（向量数据库）", "专门存储和检索高维向量的数据库，支持相似度搜索，常用于 RAG 与语义检索", "第 8、19 章", "Pinecone、Qdrant 存储文档 Embedding，毫秒级返回 Top-K；关联：Embedding、RAG"]
+              ]
+            }
+          },
+          {
+            "title": "五、API 网关与成本优化治理（6 词）",
+            "summary": "通过统一网关入口、Token 预算、速率限制、缓存、批处理与分层成本优化策略，控制企业级 Agent 系统的调用开销。",
+            "table": {
+              "headers": ["术语（中英对照）", "核心定义", "相关章节", "实战示例与关联术语"],
+              "rows": [
+                ["API Gateway（API 网关）", "统一入口点，处理所有外部请求的路由、认证、限流和协议转换，暴露 Agent 能力为标准 API", "第 21、22 章", "Kong 将 `/v1/chat` 路由至 Orchestrator 并施加 Token 限额；关联：Orchestrator、Guardrails"],
+                ["Token Budget（Token 预算）", "对单次请求、会话或用户的 Token 使用上限进行管理和分配的机制，控制成本与防滥用", "第 23、24 章", "免费用户每天 10K Token、付费用户 1M，超限降级或拒绝；关联：Rate Limiting、Cost Optimization"],
+                ["Cost Optimization（成本优化）", "通过模型选择、缓存、批处理、Prompt 压缩等手段降低 LLM 使用成本的策略", "第 23 章", "简单问答走最便宜模型档位，复杂推理用最强档位；关联：Token Budget、Caching"],
+                ["Rate Limiting（速率限制）", "限制单位时间内请求数量的流控机制，防止滥用、保护下游服务并控制成本", "第 23、24 章", "每用户每分钟最多 10 次 LLM 调用，超限返回 429；关联：Token Budget、Backpressure"],
+                ["Batch Processing（批处理）", "将多个请求聚合后统一处理以提高吞吐量和资源利用率，常用于 Embedding 生成与批量推理", "第 23 章", "积累 10 个文档后一次性调用 Embedding API；关联：Token Budget、Cost Optimization"],
+                ["Caching（缓存）", "存储计算结果以避免重复计算、加速响应并降本，可缓存 LLM 响应、工具结果或向量检索", "第 9、39 章", "「公司地址是什么」缓存 24 小时避免重复调 LLM；关联：Memory、Session"]
+              ]
+            }
+          },
+          {
+            "title": "六、容错可靠性与全链路可观测性（9 词）",
+            "summary": "保障分布式 Agent 生产稳定性的五大容错机制（幂等、错误处理、降级、熔断、背压）与四大可观测性支柱（Observability、Logging、Metrics、Tracing）。",
+            "table": {
+              "headers": ["术语（中英对照）", "核心定义", "相关章节", "实战示例与关联术语"],
+              "rows": [
+                ["Idempotency（幂等性）", "相同操作执行多次产生相同结果的性质，在分布式系统中用于安全重试和去重", "第 21、22 章", "用 `request_id` 确保支付请求重试时不重复扣款；关联：Deterministic Replay、Temporal"],
+                ["Error Handling（错误处理）", "识别、捕获和恢复系统异常的机制，包含重试、降级、熔断和用户友好错误提示", "第 22、23 章", "LLM 超时自动重试 3 次，仍失败则降级返回友好提示；关联：Circuit Breaker、Guardrails"],
+                ["Fallback Strategy（降级策略）", "主服务不可用时自动切换备选方案的容错机制，保证部分故障时仍提供基础功能", "第 22、23 章", "向量搜索失败降级关键词搜索；LLM 不可用返回预定义模板；关联：Circuit Breaker、Error Handling"],
+                ["Circuit Breaker（熔断器）", "下游服务故障率超阈值时自动切断请求以防雪崩，一段时间后半开尝试恢复", "第 22、23 章", "向量库连续 10 次超时熔断打开，快速失败，30 秒后半开探测；关联：Backpressure、Guardrails"],
+                ["Backpressure（背压）", "下游向上游发送「慢下来」信号的流控机制，防止生产速度超过消费能力导致崩溃", "第 22、23 章", "LLM Service 过载返回 429，Orchestrator 暂停发送新请求；关联：Circuit Breaker、Rate Limiting"],
+                ["Observability（可观测性）", "通过日志、指标、追踪理解系统内部状态的能力，用于调试复杂推理链和工具调用", "第 22 章", "用 Trace ID 追踪 Orchestrator→Agent→LLM→Tool 全路径；关联：Logging、Tracing、Metrics"],
+                ["Logging（日志）", "记录系统运行时事件、错误和状态变化的机制，用于调试、审计和性能分析", "第 22 章", "结构化日志记录每次 LLM 调用的 model、tokens、latency、cost；关联：Observability、Tracing"],
+                ["Metrics（指标监控）", "收集、聚合和可视化系统性能数据的机制，监控 Token、延迟、成功率等关键指标", "第 22 章", "Prometheus 收集各 Agent 平均响应时间、Token 消耗与工具调用次数；关联：Observability、Logging"],
+                ["Tracing（分布式追踪）", "跟踪请求在分布式系统中的完整路径，记录每个服务的耗时与状态", "第 22 章", "Jaeger 展示 Gateway(20ms)→Orchestrator(50ms)→Agent(300ms)→LLM(2s)；关联：Observability、Logging"]
+              ]
+            }
+          },
+          {
+            "title": "七、安全合规隔离（4 词）与双维检索索引",
+            "summary": "覆盖企业级 Agent 的策略授权与沙箱隔离核心术语（Guardrails、OPA、Sandbox、WASI），并保留原书按技术栈分类的速查索引与使用说明。",
+            "table": {
+              "headers": ["术语（中英对照）", "核心定义", "相关章节", "实战示例与关联术语"],
+              "rows": [
+                ["Guardrails（护栏）", "对 Agent 行为进行约束和验证的安全机制，含输入验证、输出过滤、权限检查和策略执行", "第 24、25 章", "拦截敏感词输出，阻止未授权数据库访问，限制 Token 使用；关联：OPA、WASI"],
+                ["OPA（策略引擎 / Open Policy Agent）", "通用策略引擎，使用 Rego 语言定义和执行授权、验证与合规规则", "第 24 章", "策略「财务数据仅财务部门可访问」，拦截越权 Agent 查询；关联：Guardrails、WASI"],
+                ["Sandbox（沙箱）", "隔离执行环境，限制代码访问系统资源的安全机制，用于安全运行不受信任的工具代码", "第 25 章", "WASI 沙箱运行用户自定义 Python 工具，无法访问文件系统或网络；关联：WASI、Guardrails"],
+                ["WASI（WASM 沙箱 / WebAssembly System Interface）", "允许 WASM 模块安全访问文件、网络等系统资源的标准接口，用于隔离执行不受信任代码", "第 25 章", "Shannon 用 WASI 运行自定义工具，仅开放指定目录和 API；关联：Sandbox、Guardrails"]
+              ]
+            },
+            "points": [
+              "按技术栈速查 — LLM 相关：Token、Context Window、Prompt、Streaming、Function Calling",
+              "按技术栈速查 — 数据存储：Vector Database、Embedding、Caching",
+              "按技术栈速查 — 工作流引擎：Temporal、DAG、Workflow、Deterministic Replay",
+              "按技术栈速查 — 可观测性：Logging、Tracing、Metrics、Observability",
+              "按技术栈速查 — 安全隔离：WASI、Sandbox、OPA、Guardrails",
+              "使用方式：按字母/分类速查定义与示例 → 按「相关章节」深读实现 → 按「关联术语」串联架构体系（基于 2026 年初行业共识编写）"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 AI Agent 架构中，Temporal 工作流引擎实现「服务崩溃重启后跳过已完成步骤、继续断点执行」的核心机制叫什么？",
+            "options": [
+              "A. Deterministic Replay（确定性重放）",
+              "B. Streaming（流式响应）",
+              "C. Summarization（摘要压缩）"
+            ],
+            "answer_index": 0,
+            "explanation": "Deterministic Replay 是 Temporal 的核心特性：工作流从检查点重放时保证相同输入产生相同结果，从而安全跳过已完成的步骤。"
+          },
+          {
+            "id": "q2",
+            "question": "以下哪一组术语全部属于「安全隔离与策略治理」技术栈？",
+            "options": [
+              "A. WASI、Sandbox、OPA、Guardrails",
+              "B. RAG、Embedding、Vector Database、Caching",
+              "C. Backpressure、Circuit Breaker、Tracing、Metrics"
+            ],
+            "answer_index": 0,
+            "explanation": "WASI/Sandbox 负责代码执行隔离，OPA 使用 Rego 定义策略，Guardrails 负责输入输出与权限护栏约束。"
+          },
+          {
+            "id": "q3",
+            "question": "当下游 LLM Service 过载返回 429，上游 Orchestrator 主动放缓发送新请求，这种流控机制对应哪个术语？",
+            "options": [
+              "A. Backpressure（背压）",
+              "B. Handoff（任务交接）",
+              "C. Batch Processing（批处理）"
+            ],
+            "answer_index": 0,
+            "explanation": "Backpressure 是下游向上游发出「慢下来」信号的流控机制，防止生产者速度超过消费者处理能力导致系统崩溃。"
+          },
+          {
+            "id": "q4",
+            "question": "在扩展机制中，MCP、Skills、Hooks 三者的核心定位分别是什么？",
+            "options": [
+              "A. MCP 标准化外部工具/数据源协议，Skills 封装可复用领域提示词+工具+工作流，Hooks 负责执行关键节点的事件回调",
+              "B. 三者完全等价，只是不同语言的叫法",
+              "C. MCP 负责向量存储，Skills 负责计费，Hooks 负责沙箱隔离"
+            ],
+            "answer_index": 0,
+            "explanation": "MCP 解决标准化连接外部工具与数据源，Skills 封装跨 Agent 复用的领域能力包，Hooks 在如 `before_tool_call` 等生命周期节点注入审计/过滤逻辑。"
+          }
+        ]
+      }
+    }
+  ]
+}

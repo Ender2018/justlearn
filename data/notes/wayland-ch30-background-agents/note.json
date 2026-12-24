@@ -1,0 +1,170 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch30-background-agents",
+  "title": "第 30 章：Background Agents",
+  "tl_dr": "Background Agent 将任务执行与用户会话彻底解耦，让 Agent 从同步“工具”进化为 24/7 异步“员工”。Shannon 采用 Temporal（调度触发与容错）+ PostgreSQL（业务元数据与历史查询）双层架构，通过 9 步创建校验、先 Temporal 后 DB 的回滚策略、三层预算封顶、IANA 时区支持与孤儿调度清理保障无人值守安全。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC30%E7%AB%A0-Background-Agents/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Background Agents", "Temporal", "PostgreSQL", "Go"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 9 · 前沿实践（Ch 27 - 33）",
+  "order": 30,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "无人值守的 Background Agent 失去了实时人工监督，必须在架构上预埋配额、最小间隔、单次预算上限、幂等控制与双存储一致性清理。",
+        "takeaways": [
+          "双层存储各司其职：Temporal 负责 Cron 定时触发、持久化工作流与故障重试；PostgreSQL 负责业务元数据、用户 UI 列表查询、成本统计与审计历史",
+          "创建调度严格遵循“先 Temporal 后 PostgreSQL，DB 失败则回滚删除 Temporal”；删除调度则必须“先删 Temporal，再更新 DB 状态”，绝不能只删库留下幽灵调度",
+          "无人值守防失控三件套：`MaxPerUser` 配额（默认 50）、`MinCronIntervalMins` 最小间隔（默认 60 分钟，防每分钟刷爆）、`MaxBudgetPerRunUSD` 单次预算硬上限（默认 $10）",
+          "孤儿检测（`DetectAndCleanOrphanedSchedules`）仅在 Temporal 明确返回 `not found` 时才标记删除，遇网络抖动等其他错误绝不误删"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Temporal + PG 双层调度架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Shannon Background Agent 调度生命周期：9 步校验 → 双写与回滚 → 预算注入 → 审计追踪与孤儿清理",
+        "code": "flowchart TD\n  User[\"用户请求创建定时任务\"] --> Val[\"Schedule Manager 9步校验<br/>Cron语法 / 最小间隔 / 租户与用户配额 / 预算上限 / IANA时区\"]\n  Val --> TCreate[\"1. 创建 Temporal Schedule<br/>(schedule-UUID + TimeZoneName)\"]\n  TCreate --> PGWrite[\"2. 持久化到 PostgreSQL<br/>(含预计算 NextRun)\"]\n  PGWrite -->|\"DB 失败\"| Rollback[\"立即回滚删除 Temporal Schedule\"]\n  PGWrite -->|\"成功\"| Trigger[\"到达调度时间: Temporal 触发<br/>ScheduledTaskWorkflow\"]\n  Trigger --> StartAct[\"RecordScheduleExecutionStart<br/>关联调度与任务记录\"]\n  StartAct --> Run[\"注入 max_budget_usd 执行 Agent<br/>(拦截删库/发邮件/购买等高危操作)\"]\n  Run --> EndAct[\"RecordScheduleExecutionComplete<br/>写入成本/Token/耗时/成败计数\"]\n  Orphan[\"每日孤儿巡检\"] -.->|\"仅明确 not found 才标记删除\"| PGWrite"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（30.1 - 30.11）",
+      "payload": {
+        "items": [
+          {
+            "title": "30.1 - 30.2 异步解耦与 Temporal + PostgreSQL 双层存储架构",
+            "summary": "深度研究（30 分钟–2 小时）、持续监控和批量处理无法依赖同步 HTTP 连接。Background Agent 将用户会话与执行彻底解耦，具备持久化、定时调度、可观测（Query/Signal）与容错五大特征。Shannon 用 Temporal 管状态机与触发，用 PostgreSQL 承接面向用户的业务查询与审计报表。",
+            "table": {
+              "headers": ["存储层", "核心职责", "典型场景"],
+              "rows": [
+                ["Temporal", "工作流状态持久化、Cron 定时触发、自动重试与故障恢复", "引擎内部调度执行与断点续传"],
+                ["PostgreSQL", "业务元数据、用户配置、执行历史与成本审计", "UI 列出某用户所有调度、统计累计花费、审计查询"]
+              ]
+            }
+          },
+          {
+            "title": "30.3 - 30.5 创建调度的 9 步验证、幂等暂停恢复与 IANA 时区",
+            "summary": "Shannon 的 `CreateSchedule` 依次校验 Cron 语法、最小间隔（比较 `next1` 与 `next2` 差值）、租户/用户配额、单次预算上限与 Go 可加载的 IANA 时区，随后先建 Temporal 调度再落库。`PauseSchedule` 与 `ResumeSchedule` 均设计为幂等操作，并按本地时区重算下次执行时间。",
+            "code": "// 1. 最小间隔验证：防每分钟高频调度刷爆预算\nnext1 := schedule.Next(now)\nnext2 := schedule.Next(next1)\nintervalMinutes := next2.Sub(next1).Minutes()\nreturn intervalMinutes >= float64(m.config.MinCronIntervalMins)\n\n// 2. 先 Temporal 后数据库，DB 失败则立即回滚 Temporal\nif err := m.dbOps.CreateSchedule(ctx, dbSchedule); err != nil {\n    _ = m.temporalClient.ScheduleClient().GetHandle(ctx, temporalScheduleID).Delete(ctx)\n    return nil, fmt.Errorf(\"failed to persist schedule: %w\", err)\n}",
+            "points": [
+              "幂等性设计：暂停已暂停的调度直接返回成功，恢复已激活的调度直接返回已存的 `next_run`，调用方无需先查再改",
+              "时区支持：Temporal 原生支持 `TimeZoneName`（如 `Asia/Tokyo`、`America/New_York`），避免用户说“每天 9 点”却按 UTC 触发的经典事故"
+            ]
+          },
+          {
+            "title": "30.6 - 30.8 三层预算封顶、成本追踪、孤儿清理与安全边界",
+            "summary": "无人值守任务必须预设系统级硬上限（环境变量可覆盖：`SCHEDULE_MAX_PER_USER=50`、`SCHEDULE_MIN_INTERVAL_MINS=60`、`SCHEDULE_MAX_BUDGET_USD=10.0`），并在 `ScheduledTaskWorkflow` 触发时将 `max_budget_usd` 注入任务上下文。同时在开始与结束通过两个 Activity 记录完整审计与成本。",
+            "code": "// 系统级配置默认值（go/orchestrator/internal/schedules/manager.go）\ntype Config struct {\n    MaxPerUser          int     // 默认: 50\n    MinCronIntervalMins int     // 默认: 60 分钟\n    MaxBudgetPerRunUSD  float64 // 默认: 10.0 USD\n}\n\n// 调度触发时注入预算到工作流上下文\nif input.MaxBudgetPerRunUSD > 0 {\n    taskInput.Context[\"max_budget_usd\"] = input.MaxBudgetPerRunUSD\n}",
+            "points": [
+              "孤儿检测 `DetectAndCleanOrphanedSchedules`：遍历库中 active/paused 调度向 Temporal describe，只有明确返回 `not found` 才标记已删除；网络抖动等其他错误一律不动，防止误杀正常调度",
+              "敏感操作硬拦截：后台任务在无额外授权时严禁删除数据、群发邮件、购买或修改权限，遇到即报错停止并提示用户手动触发确认",
+              "完整审计链路：`scheduled_task_executions` 记录调度与任务关联，任务表记录起止时间、状态、总成本、模型、服务商、Token 数与错误详情"
+            ]
+          },
+          {
+            "title": "30.9 - 30.11 实战配置参数、四大常见坑与 Shannon Lab 入口",
+            "summary": "根据任务复杂度合理配置 Cron、单次预算与超时，并严防时区混淆、忘记回滚、只删库不删 Temporal、无预算上限四个高频生产坑。",
+            "table": {
+              "headers": ["实战调度场景", "Cron 表达式", "时区", "单次预算", "超时"],
+              "rows": [
+                ["每日新闻简报", "`0 9 * * *`", "用户本地时区", "$2", "10 分钟"],
+                ["竞品价格监控", "`0 */6 * * *`", "UTC", "$3", "15 分钟"],
+                ["每周 AI 行业汇总", "`0 9 * * 1`", "America/New_York", "$5", "30 分钟"]
+              ]
+            },
+            "points": [
+              "坑 1 时区混淆：创建时明确询问时区并在返回值中按该时区格式化展示 `NextRunLocal`",
+              "坑 2 忘记回滚：写库失败不删 Temporal 会产生无主后台任务持续扣费",
+              "坑 3 删除只删数据库：正确顺序是先 `handle.Delete(ctx)` 删 Temporal，再更新数据库状态为 deleted",
+              "坑 4 无预算上限：在 `CreateSchedule` 和 `UpdateSchedule` 两处都必须强制校验 `MaxBudgetPerRunUSD`"
+            ],
+            "tip": "建议把孤儿检测 `DetectAndCleanOrphanedSchedules` 本身也配置为一个每日定时任务，自动修复双存储漂移。",
+            "links": [
+              {
+                "label": "【必读】schedules/manager.go（Schedule Manager 完整实现）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/schedules/manager.go",
+                "note": "看 Create/Pause/Resume/Delete、最小间隔校验、回滚与孤儿检测"
+              },
+              {
+                "label": "【选读】workflows/scheduled/scheduled_task_workflow.go",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/scheduled/scheduled_task_workflow.go",
+                "note": "看定时触发后的工作流包装与 max_budget_usd 预算注入"
+              },
+              {
+                "label": "【选读】activities/schedule_activities.go",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/schedule_activities.go",
+                "note": "看 RecordScheduleExecutionStart 与 RecordScheduleExecutionComplete 成本审计"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "Shannon 创建定时调度时为什么采用“先创建 Temporal Schedule，再写入 PostgreSQL，DB 失败则删除 Temporal”的顺序？",
+            "options": [
+              "A. 因为 PostgreSQL 写入失败时回滚删除刚创建的 Temporal 调度更容易且无副作用；反过来则更难保证一致性",
+              "B. 因为 Temporal 不支持回滚操作",
+              "C. 因为 PostgreSQL 不能存储 UUID"
+            ],
+            "answer_index": 0,
+            "explanation": "先 Temporal 后 DB、失败即删 Temporal，配合删除时“先删 Temporal 再改 DB 状态”，最大限度避免幽灵调度持续扣费。"
+          },
+          {
+            "id": "q2",
+            "question": "在孤儿调度检测（`DetectAndCleanOrphanedSchedules`）中，如果向 Temporal 查询某个调度状态时遭遇网络超时，系统应该怎么做？",
+            "options": [
+              "A. 立即在数据库中将该调度标记为已删除",
+              "B. 什么都不做，保持原状态；只有 Temporal 明确返回 `not found` 时才标记为已删除",
+              "C. 自动重新创建一个同名调度"
+            ],
+            "answer_index": 1,
+            "explanation": "网络抖动不应误删用户的正常调度，只有确定性的 `not found` 才代表孤儿状态。"
+          },
+          {
+            "id": "q3",
+            "question": "如果删除一个定时调度时只删除了 PostgreSQL 里的记录，忘记删除 Temporal Schedule，会发生什么后果？",
+            "options": [
+              "A. Temporal 会自动发现数据库删了并停止",
+              "B. Temporal 调度会成为孤儿继续按 Cron 定时触发并消耗 LLM 预算，而用户在 UI 上却完全看不到它",
+              "C. 只是少了一条日志，没有实际影响"
+            ],
+            "answer_index": 1,
+            "explanation": "Temporal 独立于业务库触发任务，只删库会留下隐形“扣费黑洞”。"
+          },
+          {
+            "id": "q4",
+            "question": "以下哪项措施最能直接防止用户误配 `* * * * *`（每分钟执行）导致后台 Agent 瞬间刷爆账单？",
+            "options": [
+              "A. 只依赖用户自觉填写合理的 Cron 表达式",
+              "B. 在 `CreateSchedule` 中通过计算相邻两次触发时间 `next2 - next1` 强制校验最小间隔 `MinCronIntervalMins`（默认 60 分钟）",
+              "C. 把所有调度的时区强制改成 UTC"
+            ],
+            "answer_index": 1,
+            "explanation": "最小间隔校验配合单次预算上限与每用户调度配额，是无人值守系统的三道核心护栏。"
+          }
+        ]
+      }
+    }
+  ]
+}

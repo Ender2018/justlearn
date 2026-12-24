@@ -1,0 +1,165 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch38-deferred-tool-loading",
+  "title": "第 38 章：Deferred Tool Loading 与 Tool Search",
+  "tl_dr": "面对数十个 MCP 工具导致的 20K+ Schema 开销，Deferred Loading 必须按估算 Token（默认 8,000）而非工具数量触发，并叠加 always-defer 类别与 never-defer 开场工具豁免（防首条回复慢 6 秒）；Warm Set 按 Schema 指纹失效，且延迟仅是检索优化而非权限边界。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC38%E7%AB%A0-Deferred-Tool-Loading%E4%B8%8ETool-Search",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "MCP", "Deferred Tool Loading", "Tool Search", "Prompt Cache"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 38,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "工具数量是错的计量单位，延迟错一个开场工具就会让每个新会话的首条回复慢 6 秒；正确的 Deferred Loading 以 Token 预算与类别双条件触发，守护开场工具与缓存前缀，并将延迟与权限彻底解耦。",
+        "takeaways": [
+          "按 Token 预算而非工具数量：`schemaTokenBudget = 8000`（约 28K 紧凑 JSON 字符，按保守比率 `charsPerTokenSchema = 3.5` 估算），因为 30 个小 Schema 可能比 5 个啰嗦的浏览器工具还便宜",
+          "双触发条件（逻辑或）：Schema 总估算超预算，或冷集合中存在 always-defer 类别（如 GUI 自动化、调度、无头进程控制，冷启动立省 ~5K token）",
+          "绝不延迟开场工具与兜底工具：`web_search`/`web_fetch` 延迟会让每个冷启动新会话的首条回复多一次 `tool_search` 往返（实测慢 ~6 秒）；`memory_recall` 常驻仅增 ~1.5K 字节且在缓存前缀中只付 0.1x Cache 读取价",
+          "Warm Set 按 Schema 指纹而非名字失效（防 MCP 升级后模型按旧形状发畸形调用）；延迟只是藏 Schema 的检索优化，绝不是授权防线（权限在执行时强制）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Deferred Loading 决策与 Warm Set",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Token 预算 + always-defer 类别双触发、never-defer 豁免与指纹化 Warm Set",
+        "code": "flowchart TD\n  All[\"加载全部可用工具 Schema\"] --> Check{\"冷集合非空 且<br/>(估算 > 8,000 token 或含 always-defer 类别)?\"}\n  Check -->|\"否\"| Direct[\"全量下发 tools[]\"]\n  Check -->|\"是 (Deferred Mode)\"| Split[\"拆分 Schema 集合\"]\n  Split --> Always[\"常驻前缀: 核心工具 + never-defer<br/>(web_search / web_fetch / memory_recall)\"]\n  Split --> Cold[\"冷集合: always-defer + browser_* 等<br/>仅暴露描述性目录 + tool_search\"]\n  Cold -->|\"模型按需调用 tool_search\"| Warm[\"写入 Session 级 Warm Set<br/>(按 Schema 指纹做 Key，变更即失效)\"]\n  Always --> Req[\"组装稳定 tools[] 发送请求\"]\n  Warm --> Req\n  Req --> Exec[\"执行期独立权限检查<br/>(延迟 != 授权)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（38.1 - 38.8）",
+      "payload": {
+        "items": [
+          {
+            "title": "38.1 & 38.2 80% 是目录的 Prompt：按 Token 预算而非工具数",
+            "summary": "接入 GitHub、Postgres、Slack、浏览器自动化四个 MCP Server 共 74 个工具，仅工具 Schema 就高达 23,400 tokens（占总请求 29,300 tokens 的 80%），每轮每迭代都在重发。但按工具数量设阈值是错的：一个两参数的 `read_file` 仅几百 token，一个带 15 个可选参数和嵌套对象的浏览器工具可达数千 token。",
+            "code": "schemaTokenBudget = 8000      // 约 28K 字符的紧凑 Schema JSON\ncharsPerTokenSchema = 3.5     // 保守比率，与上下文估算器一致\n\ndeferredMode := len(coldDeferred) > 0 &&\n    (shouldDefer(a.tools, a.tools.SortedNames(), schemaTokenBudget) ||\n        hasCategoricalDeferred(coldDeferred))",
+            "tip": "故意选用保守的 3.5 字符/token 比率，宁可把 Schema 估贵一点，也绝不低估而捅穿目标预算。"
+          },
+          {
+            "title": "38.3 为什么必须有第二个触发条件（always-defer 类别）",
+            "summary": "某些工具（如 macOS GUI 自动化、调度、无头进程控制、`browser_*` 前缀工具）体积庞大，在绝大多数一次性 CLI 任务中从不使用，却未必多到撑爆 8,000 token 预算。将其归入 always-defer 类别后，每次冷启动 `tools[]` 可立省 ~5K token，只有真正需要它们的会话多付一次 `tool_search` 往返。",
+            "points": [
+              "负载依赖性：always-defer 名单取决于你的产品负载分布而非普遍真理；对 CLI 负载把 GUI 工具放进 always-defer 极划算，若换成桌面自动化产品名单几乎反过来"
+            ]
+          },
+          {
+            "title": "38.4 绝不能延迟的工具：6 秒首响税与缓存前缀经济学",
+            "summary": "Warm Set 缓存在每个新 Session 都是冷启动的。如果延迟了最常见的开场工具，检索往返的延迟会精准砸在用户发出第一问后的第一条回复上，直接决定用户对系统快慢的体感。",
+            "table": {
+              "headers": ["豁免工具", "不可延迟的工程原因", "成本账分析"],
+              "rows": [
+                ["`web_search` / `web_fetch`", "新会话最常见开场动作（如“X 最新新闻”），延迟会强制先走一次 `tool_search` 往返", "避免每个新会话首条回复固定增加 ~6 秒实测延迟"],
+                ["`memory_recall`", "隐式记忆注入未命中时的兜底路径；延迟会导致模型首次尝试幻觉出旧版 Schema 白烧一轮", "仅增 ~1.5K 字节且位于可缓存前缀：首次写入 1.25x（5 分钟 Cache），之后每轮仅付 0.1x Cache 读取价"]
+              ]
+            },
+            "tip": "核心洞察：待在稳定缓存前缀里的“贵”Schema，因为后续每轮只需付约十分之一的 Cache 读取价，往往比“省字节但触发延迟检索”更便宜。"
+          },
+          {
+            "title": "38.5 & 38.6 指纹化 Warm Set 与“延迟不是授权”",
+            "summary": "模型检索过的 Schema 会留在 Session 级 Warm Set 中供后续轮次直接使用；但若只按工具名缓存，一旦上游 MCP Server 升级改变了参数形状，Warm Set 仍会吐出旧 Schema 导致畸形调用。因此 Warm Set 必须按底层工具集的 Schema 指纹做 key，定义一变即刻失效。",
+            "points": [
+              "延迟 != 授权：藏起 Schema 只是检索优化，模型仍可在目录、Skill 描述里看到名字甚至直接猜中并发起调用",
+              "执行期强制安全：权限必须在工具执行时由独立授权层（第 25、33 章）强制拦截；同样地，Skill 的 `allowed-tools` 也通过执行时拒绝实现，而非过滤 Schema，以维持 `tools[]` 字节稳定供 Prompt Cache 复用",
+              "目录命名承重：若延迟目录只列工具名，名称必须具备高度描述性，否则模型无法组织出有效的 `tool_search` 查询"
+            ]
+          },
+          {
+            "title": "38.7 & 38.8 Kocoro 源码快照证据与常见坑",
+            "summary": "以下源码位置对应 `4ec6772` 快照，完整呈现预算、类别触发、豁免理由与指纹 Warm Set 的实现；同时需警惕在长手工测试中极易漏掉的冷启动陷阱。",
+            "points": [
+              "坑 1 按工具数量设阈值 → 接入一个啰嗦 MCP Server 当天失效",
+              "坑 2 忘了 Warm Set 每会话从冷启动 → 在长手工测试里测不出首响 6 秒税，上线后每个新会话都中招",
+              "坑 3 Warm Set 按名字做 key → 上游更新 Schema 后产生看似模型发疯的畸形调用",
+              "坑 4 把延迟当安全边界 → 等于对危险工具没有任何防线"
+            ],
+            "links": [
+              {
+                "label": "【必读】toolbudget.go L15 / L18 / L39 / L56 / L63",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/toolbudget.go#L15",
+                "note": "含 8,000 token 预算、3.5 比率、always-defer 省 5K、`browser_*` 前缀与 6 秒豁免注释"
+              },
+              {
+                "label": "【必读】warmset.go L11 & deferred.go L22",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/warmset.go#L11",
+                "note": "看 Warm Set 工具集指纹 Key 与 `tool_search` 构造"
+              },
+              {
+                "label": "【选读】loop.go L2158（双条件触发 Deferred Mode）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/loop.go#L2158",
+                "note": "验证预算或类别任一满足即进入延迟模式"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么 Deferred Tool Loading 应该按估算的 Schema Token（如 8,000）而不是按工具数量（如 30 个）做触发阈值？",
+            "options": [
+              "A. 不同工具的 Schema 体量可相差一个数量级，30 个简单工具可能比 5 个参数繁杂的浏览器工具更便宜，必须给你真正花钱的维度做预算",
+              "B. 因为大模型 API 无法统计数组长度",
+              "C. 因为工具数量永远不会超过 30 个"
+            ],
+            "answer_index": 0,
+            "explanation": "给真正消耗的 Token 预算，才能在接入啰嗦 MCP Server 时依然守住上下文成本。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么 `web_search` 和 `web_fetch` 即使属于 Gateway 工具，仍被显式豁免于延迟加载（never-defer）？",
+            "options": [
+              "A. 因为它们的 Schema 只有 10 个字节",
+              "B. 因为 Warm Set 是 Session 级且每次冷启动，延迟最常见的开场工具会导致每个新会话的第一条回复多出一次 `tool_search` 往返，增加约 6 秒首响延迟",
+              "C. 因为 `tool_search` 搜不到 `web_` 开头的工具"
+            ],
+            "answer_index": 1,
+            "explanation": "把检索延迟砸在首条回复上对用户体验伤害最大，开场高频工具不应被延迟。"
+          },
+          {
+            "id": "q3",
+            "question": "Warm Set 为什么必须用底层工具集的 Schema 指纹做 Key，而不能只按工具名称缓存？",
+            "options": [
+              "A. 当上游 MCP Server 升级改变了参数形状时，按名字缓存会继续吐出过期 Schema，导致模型发出畸形调用",
+              "B. 因为工具名称可能包含中文",
+              "C. 因为指纹比字符串更短"
+            ],
+            "answer_index": 0,
+            "explanation": "按内容指纹缓存能在工具定义变更时自动失效，避免难以排查的参数形状不匹配故障。"
+          },
+          {
+            "id": "q4",
+            "question": "如果团队把高危删库工具放入 Deferred 集合且不暴露其 Schema，能否以此作为安全授权防线？",
+            "options": [
+              "A. 可以，模型看不见 Schema 就绝不可能调用",
+              "B. 不能，模型仍可能从目录、Skill 描述或猜测中按名字调用；延迟只是检索优化，权限必须在执行期由独立授权层强制拒绝",
+              "C. 只要把工具名改成随机 UUID 就能替代权限系统"
+            ],
+            "answer_index": 1,
+            "explanation": "延迟控制“模型初始看到什么”，授权控制“允许执行什么”，两者绝不能混为一谈。"
+          }
+        ]
+      }
+    }
+  ]
+}

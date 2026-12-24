@@ -1,0 +1,163 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch13-human-in-the-loop",
+  "title": "第 13 章：人机协同（Human-in-the-Loop）",
+  "tl_dr": "人机协同（HITL）将人类的道德判断、领域专业知识与 AI 的高效计算深度融合，通过监督、干预纠偏、学习反馈、决策增强与明确升级策略守住高风险场景底线；同时须通过“自动化+HITL 混合架构”与数据匿名化化解规模化瓶颈与隐私风险。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2013_%20Human-in-the-Loop",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "HITL", "Google ADK", "AI 安全"],
+  "reading_minutes": 10,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 2 · 记忆、协议与控制（Ch 08 - 14）",
+  "order": 13,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "在高风险、强模糊性或涉及伦理问责的场景中，完全自主并非美德；HITL 让 AI 成为增强人类能力的协同伙伴，在效率与安全之间取得最优平衡。",
+        "takeaways": [
+          "HITL 六大支柱：人类监督（Oversight）、干预纠偏（Intervention）、学习反馈（RLHF）、决策增强（Decision Augmentation）、人机协作（Collaboration）与升级策略（Escalation Policies）",
+          "关键变体 Human-on-the-Loop（人在循环外）：人类专家设定宏观策略与红线（如投资止损/呼叫中心路由规则），AI 在毫秒级高速自动合规执行，兼顾规模与可控性",
+          "Google ADK 实战结合 `troubleshoot_issue` / `create_ticket` / `escalate_to_human` 工具链，并用 `personalization_callback` 在调用 LLM 前将客户历史与等级动态注入 `system` 消息",
+          "落地必须直面三大硬约束：人工审核不可无限扩展（需自动化+HITL 混合）、强依赖领域专家与标注员培训、以及敏感数据展示给人类前的严格匿名化"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "HITL 协同与升级流程",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "ADK 个性化回调注入 → 智能体一线处理 → 触发升级策略交接人类专家与反馈闭环",
+        "code": "flowchart TD\n  Req[\"用户请求 + 客户状态<br/>(state.customer_info)\"] --> CB[\"personalization_callback<br/>(注入姓名/等级/购买历史至 System Prompt)\"]\n  CB --> Agent[\"AI 一线智能体<br/>(排查问题 / 数据分析)\"]\n  Agent --> Gate{\"风险 / 模糊度 / 复杂度检查<br/>(Escalation Policy)\"}\n  Gate -->|\"常规可解\"| Auto[\"自主执行并回复<br/>(troubleshoot / create_ticket)\"]\n  Gate -->|\"高风险 / 边界模糊 / 需同理心\"| Esc[\"调用 escalate_to_human<br/>(敏感信息匿名化脱敏)\"]\n  Esc --> Human[\"人类专家介入<br/>(审查 · 纠偏 · 最终决策)\"]\n  Human --> FB[\"收集人类反馈数据<br/>(RLHF / 策略微调迭代)\"] --> Agent"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（机制 · 变体 · ADK 代码 · 权衡）",
+      "payload": {
+        "items": [
+          {
+            "title": "13.1 HITL 的六大核心维度",
+            "summary": "HITL 的核心理念不是让 AI 取代人类，而是构建人机共生生态：AI 承担海量计算与常规处理，人类牢牢掌握道德边界、复杂问责与关键裁决（如大型企业贷款评估管理层品格、法官量刑）。",
+            "points": [
+              "人类监督（Human Oversight）：通过日志审查与实时监控仪表板持续追踪 Agent 表现与输出，防止偏离合规指南",
+              "干预与纠正（Intervention and Correction）：遇到报错或模糊场景时主动请求人工介入，修正错误、补充缺失数据并反哺后续改进",
+              "用于学习的人类反馈（Human Feedback for Learning）：如 RLHF（基于人类反馈的强化学习），用人类偏好持续校准模型轨迹",
+              "决策增强（Decision Augmentation）：Agent 提供数据分析与建议，人类掌握最终拍板权（金融审批、司法裁决）",
+              "人机协作（Human-Agent Collaboration）：优势互补——Agent 做常规数据处理，人类主导创造性求解与复杂谈判",
+              "升级策略（Escalation Policies）：明确界定“何时、以何种方式”把控制权交接给人类操作员的协议规则"
+            ]
+          },
+          {
+            "title": "13.2 HITL vs Human-on-the-Loop（HOTL）与八大应用场景",
+            "summary": "原书特别区分了逐案介入的 HITL 与策略监管式的 Human-on-the-Loop（人在循环外），并覆盖八大高价值行业场景。",
+            "table": {
+              "headers": ["模式 / 场景", "人类职责", "AI 智能体职责", "原书典型实例"],
+              "rows": [
+                ["Human-in-the-Loop (HITL)", "对高风险/模糊个案逐一审查、纠偏或终审", "初筛过滤、草拟建议、遇边界自动升级", "内容审核边界案例、金融高危欺诈调查、法律关键条款复核、复杂/高情绪客服转人工、自动驾驶极端天气接管"],
+                ["Human-on-the-Loop (HOTL)", "设定顶层战略规则、风控红线与路由政策", "实时高速监控并自动执行合规动作，无需逐案审批", "自动交易（70%科技股/30%债券、单股<=5%、跌10%自动止损）；现代呼叫中心（听出“服务中断”或高度沮丧立即转专家）"],
+                ["数据标注与生成精修", "提供高质量 Ground Truth 标注与品牌把关", "批量预标注、生成初版营销文案/设计创意", "持续数据标注闭环、生成式 AI 文案/设计精修、自主网络 KPI 异常高危变更审批"]
+              ]
+            }
+          },
+          {
+            "title": "13.3 实战代码（Google ADK 技术支持 Agent 与个性化回调）",
+            "summary": "原书使用 Google ADK 构建一线技术支持 Agent：通过 `troubleshoot_issue`、`create_ticket` 与 `escalate_to_human` 组成完整 HITL 升级链，并借助 `personalization_callback` 在每次请求 LLM 前从 `state` 动态注入客户等级与购买历史。",
+            "code": "from google.adk.agents import Agent\nfrom google.adk.callbacks import CallbackContext\nfrom google.adk.models.llm import LlmRequest\nfrom google.genai import types\nfrom typing import Optional\n\ndef troubleshoot_issue(issue: str) -> dict:\n    return {\"status\": \"success\", \"report\": f\"Troubleshooting steps for {issue}.\"}\n\ndef create_ticket(issue_type: str, details: str) -> dict:\n    return {\"status\": \"success\", \"ticket_id\": \"TICKET123\"}\n\ndef escalate_to_human(issue_type: str) -> dict:\n    return {\"status\": \"success\", \"message\": f\"Escalated {issue_type} to a human specialist.\"}\n\ntechnical_support_agent = Agent(\n    name=\"technical_support_specialist\",\n    model=\"gemini-2.0-flash-exp\",\n    instruction=\"\"\"FIRST, check state[\"customer_info\"][\"support_history\"].\nFor technical issues: 1) troubleshoot_issue 2) guide steps 3) create_ticket if persists.\nFor complex issues beyond basic troubleshooting: use escalate_to_human.\"\"\",\n    tools=[troubleshoot_issue, create_ticket, escalate_to_human]\n)\n\ndef personalization_callback(\n    callback_context: CallbackContext, llm_request: LlmRequest\n) -> Optional[LlmRequest]:\n    customer_info = callback_context.state.get(\"customer_info\")\n    if customer_info and llm_request.contents:\n        note = (\n            f\"\\nIMPORTANT PERSONALIZATION:\\n\"\n            f\"Customer Name: {customer_info.get('name', 'valued customer')}\\n\"\n            f\"Customer Tier: {customer_info.get('tier', 'standard')}\\n\"\n            f\"Recent Purchases: {', '.join(customer_info.get('recent_purchases', []))}\\n\"\n        )\n        llm_request.contents.insert(\n            0, types.Content(role=\"system\", parts=[types.Part(text=note)])\n        )\n    return None  # 返回 None 以继续执行被修改后的请求"
+          },
+          {
+            "title": "13.4 四大工程局限与运营权衡（Caveats）",
+            "summary": "HITL 虽能显著提升准确性与合规性，但原书着重提醒了四个现实瓶颈，必须在架构设计期提前规划缓解手段。",
+            "points": [
+              "可扩展性瓶颈（Lack of Scalability）：人类操作员无法处理百万级并发任务，必须在吞吐与精度间权衡，采用“自动化处理大盘 + HITL 覆盖高风险长尾”的混合架构",
+              "强依赖领域专家水平：例如 AI 生成的代码中隐蔽的逻辑缺陷，只有资深开发者才能精准识别并给出有效修复指令",
+              "标注员专项培训成本：当 HITL 用于回流生产高质量训练数据时，必须对人类操作员进行规范化纠偏培训，否则反而污染数据集",
+              "隐私与数据脱敏复杂度：将工单、医疗或金融记录展示给人工审查前，必须先经过严格的敏感信息匿名化（Anonymization）流水线"
+            ],
+            "tip": "设计升级策略（Escalation Policy）时，务必结合置信度阈值、金额/影响面分级与情绪检测，把人工带宽精准留给真正需要人类判断的 5%–10% 关键案例。"
+          },
+          {
+            "title": "13.5 At a Glance（速览法则）与参考文献",
+            "summary": "一页纸掌握人机协同模式的问题背景、解决方案、实践法则与权威综述文献。",
+            "table": {
+              "headers": ["维度", "核心总结"],
+              "rows": [
+                ["What（问题背景）", "即便是最先进的 LLM 也缺乏人类常识、创造力与细微道德推理，在高风险或强模糊场景下完全自主部署会带来严重安全、财务与伦理后果"],
+                ["Why（解决方案）", "通过战略性嵌入人类监督、验证、纠偏与学习反馈，打造人机共生闭环，既控制全自动风险又持续提升系统能力"],
+                ["Rule of Thumb（实践法则）", "在医疗、金融、自动驾驶等高后果领域，以及内容审核、复杂客诉等强模糊任务，或需要高质量人类标注持续精修模型时，务必采用 HITL"]
+              ]
+            },
+            "links": [
+              {
+                "label": "A Survey of Human-in-the-loop for Machine Learning (Wu et al., 2021)",
+                "url": "https://arxiv.org/abs/2108.00941",
+                "note": "Xingjiao Wu, Luwei Xiao, Yixuan Sun 等人关于机器学习人机协同的系统综述"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "“Human-on-the-Loop（人在循环外）”与传统“Human-in-the-Loop（人在循环中）”的核心区别是什么？",
+            "options": [
+              "A. HOTL 中人类专家制定顶层策略与合规红线（如投资止损比例、呼叫路由规则），AI 实时高速自主执行；HITL 则在具体个案环节由人类直接审查/干预",
+              "B. HOTL 完全不允许人类参与任何策略制定",
+              "C. HITL 不允许使用任何 AI 模型"
+            ],
+            "answer_index": 0,
+            "explanation": "HOTL 通过“人定慢策略 + AI 跑快执行”有效缓解了逐案人工审核的吞吐瓶颈。"
+          },
+          {
+            "id": "q2",
+            "question": "在原书的 Google ADK `personalization_callback` 代码中，回调函数修改 `llm_request.contents` 后为什么返回 `None`？",
+            "options": [
+              "A. 表示请求出错并中止执行",
+              "B. ADK 约定返回 `None` 表示继续使用已被原地修改的 `llm_request` 发送给模型",
+              "C. 为了清空客户历史记录"
+            ],
+            "answer_index": 1,
+            "explanation": "回调在首位插入包含客户姓名、等级与近期购买记录的 `system` 消息后返回 `None`，让 ADK 继续正常调用 LLM。"
+          },
+          {
+            "id": "q3",
+            "question": "原书指出 HITL 模式最主要的可扩展性局限应如何通过架构权衡来缓解？",
+            "options": [
+              "A. 雇佣数百万人逐条审核所有请求",
+              "B. 采用混合架构：用自动化承担大规模常规流量，仅将高风险、高模糊度或高价值案例通过升级策略交给 HITL 专家",
+              "C. 取消所有人工监督改为 100% 盲目放行"
+            ],
+            "answer_index": 1,
+            "explanation": "混合架构兼顾了自动化的规模效率与 HITL 的精准兜底。"
+          },
+          {
+            "id": "q4",
+            "question": "在医疗、金融等行业落地 HITL 人工审查时，除了专家能力与培训外，原书特别强调哪项合规前置步骤？",
+            "options": [
+              "A. 将用户原始明文隐私直接发到公开群聊",
+              "B. 在敏感信息暴露给人类操作员之前进行严格匿名化（Anonymization）处理",
+              "C. 禁止记录任何审计日志"
+            ],
+            "answer_index": 1,
+            "explanation": "数据匿名化是避免 HITL 引入人为隐私泄露风险的关键工程措施。"
+          }
+        ]
+      }
+    }
+  ]
+}

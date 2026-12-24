@@ -1,0 +1,159 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch06-hooks-events",
+  "title": "第 6 章：Hooks 与事件系统",
+  "tl_dr": "Hooks 是 Agent 的神经系统，解决“看（可观测）、管（暂停/恢复/审批）、扩（无侵入扩展）”；详解 Go 版 Redis Streams 分级持久化、Temporal Signal 检查点控制、人工审批 Hook 与 Claude Code 脚本 Hook。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC06%E7%AB%A0-Hooks%E4%B8%8E%E4%BA%8B%E4%BB%B6%E7%B3%BB%E7%BB%9F/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Go", "Temporal", "生产架构"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 2 · 工具与扩展（Ch 03 - 06）",
+  "order": 6,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Hooks 让你在不改核心执行引擎的前提下观测进度、插入预算监控与人工审批、甚至在运行时暂停/恢复/取消工作流；但 Hook 必须非阻塞、事件必须分级，否则会把主流程拖垮。",
+        "takeaways": [
+          "三大核心价值：看（细粒度事件流）、管（Temporal Signal 暂停/恢复/人工审批）、扩（解耦插件逻辑）",
+          "事件传输与分级持久化：Redis Streams（带序列号、MaxLen 裁剪与 24h TTL）+ 重要事件异步写 PostgreSQL（`LLM_PARTIAL` 不落库，队列满直接丢弃不阻塞）",
+          "轻量级替代参考：Claude Code 的 `.claude/hooks/` 脚本通过 stdin 收 JSON，用 `exit 2` 拦截危险命令（如 `rm -rf`）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "事件流与控制架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Go 编排层：Redis Streams 实时事件流 + 非阻塞持久化 + Temporal Signal 控制",
+        "code": "flowchart LR\n  WF[\"Go Workflow<br/>CheckPausePoint 检查点\"] -->|\"EmitTaskUpdate\"| Mgr[\"Streaming Manager\"]\n  Mgr -->|\"XAdd + Seq + 24h TTL\"| Redis[(\"Redis Streams<br/>实时推送前端 SSE\")]\n  Mgr -->|\"非阻塞 select (重要事件)\"| PG[(\"PostgreSQL 审计表\")]\n  User[\"用户 / 审批系统\"] -->|\"Pause / Resume / Approval Signal\"| Sig[\"Temporal SignalHandler\"]\n  Sig -->|\"Await 阻塞唤醒 & 传播子工作流\"| WF"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（6.1 - 6.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "6.2 & 6.4 细粒度事件体系与 Redis Streams 分级持久化",
+            "summary": "Shannon 将事件分为工作流生命周期、执行状态、工作流控制和 LLM 事件四大类，并用 Redis Streams 承载高吞吐实时流，用非阻塞 channel 将关键审计事件写入 PostgreSQL。",
+            "code": "// 非阻塞持久化 + 事件分级（Go streaming/manager.go）\nfunc shouldPersistEvent(eventType string) bool {\n    switch eventType {\n    case \"WORKFLOW_COMPLETED\", \"WORKFLOW_FAILED\", \"TOOL_INVOKED\", \"LLM_OUTPUT\", \"BUDGET_THRESHOLD\":\n        return true\n    case \"LLM_PARTIAL\", \"HEARTBEAT\", \"PING\": // 高频临时事件不落库，防事件风暴\n        return false\n    default:\n        return true\n    }\n}\nselect {\ncase m.persistCh <- eventLog:\ndefault: // 队列满就丢，绝不阻塞主流程！\n}",
+            "points": [
+              "Redis Streams 三大关键防护：自增 `Seq` 保证顺序、`MaxLen` 防止流无限膨胀、`Expire(24h)` 自动清理",
+              "双重发布：写结构化日志便于排查 + 发流式事件供前端实时渲染进度"
+            ]
+          },
+          {
+            "title": "6.5 运行时暂停 / 恢复 / 取消（Temporal Signal + 检查点）",
+            "summary": "工作流不能在任意代码行硬停，而是在每个关键阶段前插入 `CheckPausePoint`；暂停时用 `workflow.Await` 真正挂起等待（零轮询开销），并把信号传播给所有子工作流。",
+            "code": "func (h *SignalHandler) CheckPausePoint(ctx workflow.Context, checkpoint string) error {\n    _ = workflow.Sleep(ctx, 0) // 让出执行权，确保待处理 Signal 先落到状态上（防竞态）\n    if h.State.IsCancelled { return temporal.NewCanceledError(\"workflow cancelled\") }\n    if h.State.IsPaused {\n        _ = workflow.Await(ctx, func() bool { return !h.State.IsPaused || h.State.IsCancelled })\n    }\n    return nil\n}",
+            "tip": "关键防坑：暂停父工作流时必须 `propagateSignalToChildren`，否则子工作流还在后台偷偷跑！"
+          },
+          {
+            "title": "6.6 & 6.7 人工审批 Hook 与 Token 预算监控 Hook",
+            "summary": "按策略（复杂度阈值、Token 超预算、危险工具清单）自动触发人工审批，配合 `workflow.NewTimer(60m)` 超时自动拒绝；Token Hook 在 80%（Warning）与 95%（Critical）触发告警事件。",
+            "points": [
+              "审批等待使用 `workflow.NewSelector` 同时监听审批 Signal 通道和 60 分钟定时器，超时默认 `Approved: false` 安全拒绝",
+              "TokenUsageHook 挂在每次 LLM 调用后，达到 80%/95% 阈值实时发送 `BUDGET_THRESHOLD` 事件"
+            ]
+          },
+          {
+            "title": "6.8 生产四大坑 & 6.9-6.10 Claude Code 轻量脚本 Hook 对比",
+            "summary": "除了重型 Temporal 信号模式，Claude Code 提供了极简的进程级 Hook（`.claude/settings.json`），非常适合本地工具与个人 Agent。",
+            "table": {
+              "headers": ["对比维度", "简单 Callbacks / 脚本 Hook（如 Claude Code）", "Temporal Signal + Redis Streams（如 Shannon）"],
+              "rows": [
+                ["实现方式", "stdin 传 JSON，stdout/退出码回传决策（`exit 0` 放行，`exit 2` 拦截）", "持久化工作流信号 + 分布式流式事件总线"],
+                ["暂停与故障恢复", "内存态/单次命令，难做长时间挂起恢复", "原生支持小时级挂起、进程重启无损恢复"],
+                ["适用场景", "日志审计、拦截 `rm -rf`、快速个人工具", "企业级长耗时多 Agent 编排与合规审批"]
+              ]
+            },
+            "points": [
+              "Claude Code Hook 退出码约定：`exit 0` 放行，`exit 2` 拦截并把 stderr 原因反馈给模型；注意 `exit 1` 会被当成 Hook 自身故障而照常放行！",
+              "生产四大坑：阻塞式 Hook 拖慢主流程、高频增量事件引发存储风暴、Signal 检查前忘 `Sleep(0)` 引发竞态、父子工作流信号未传播"
+            ],
+            "links": [
+              {
+                "label": "【必读】streaming/manager.go（Go 事件流与分级持久化）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/streaming/manager.go",
+                "note": "看 Publish 方法与 shouldPersistEvent 分级逻辑"
+              },
+              {
+                "label": "【选读】control/handler.go（Temporal 暂停/恢复/取消）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/control/handler.go",
+                "note": "看 SignalHandler 与 CheckPausePoint 检查点实现"
+              },
+              {
+                "label": "【选读】control/signals.go（信号定义）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/control/signals.go",
+                "note": "查看控制信号与请求数据结构"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Shannon 的 Streaming Manager 中，为什么 `LLM_PARTIAL` 不持久化到 PostgreSQL，且持久化队列满时直接丢弃？",
+            "options": [
+              "A. 增量输出每秒几十条，落库会引发存储风暴；非阻塞丢弃可确保观测系统绝不拖垮主业务流程",
+              "B. 因为 PostgreSQL 无法存储字符串",
+              "C. 因为前端不需要看到任何实时输出"
+            ],
+            "answer_index": 0,
+            "explanation": "事件分级防风暴 + 非阻塞写入防拖慢主流程，是生产级 Hook 系统的铁律。"
+          },
+          {
+            "id": "q2",
+            "question": "Temporal 工作流在 `CheckPausePoint` 检查暂停状态前调用 `workflow.Sleep(ctx, 0)` 的作用是什么？",
+            "options": [
+              "A. 让协程休眠 0 小时以节省电量",
+              "B. 让出执行权，确保待处理的 Signal 处理器先执行完状态更新，避免竞态条件",
+              "C. 清空所有 Redis 缓存"
+            ],
+            "answer_index": 1,
+            "explanation": "协作式调度下让出一次执行权，能保证刚到达的暂停/取消信号先写入状态再被检查。"
+          },
+          {
+            "id": "q3",
+            "question": "在 Claude Code 的 command hook（如 `pre-tool-use.sh`）中，要强行拦截危险的 `rm -rf` 命令必须返回什么退出码？",
+            "options": [
+              "A. exit 0",
+              "B. exit 1",
+              "C. exit 2（同时可将拦截原因输出到 stderr 传回给模型）"
+            ],
+            "answer_index": 2,
+            "explanation": "exit 2 表示策略拦截；exit 1 等其他非零码会被视为 Hook 脚本自身出错而放行调用。"
+          },
+          {
+            "id": "q4",
+            "question": "人工审批 Hook 等待人类响应超时（如超过 60 分钟）时，默认策略通常应该是什么？",
+            "options": [
+              "A. 自动批准执行高危操作",
+              "B. 自动拒绝（fail-closed）并发送审批拒绝事件",
+              "C. 无限期死循环等待直到机器重启"
+            ],
+            "answer_index": 1,
+            "explanation": "安全敏感审批必须遵循默认拒绝（fail-closed）原则，避免无人值守时放行高风险动作。"
+          }
+        ]
+      }
+    }
+  ]
+}

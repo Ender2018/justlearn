@@ -1,0 +1,200 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch15-a2a",
+  "title": "第 15 章：智能体间通信（Inter-Agent Communication / A2A）",
+  "tl_dr": "Google A2A（Agent2Agent）是开放的 HTTP + JSON-RPC 2.0 跨框架智能体互操作标准，通过 Agent Card 实现能力发现、以不透明远程任务模型支持同步/轮询/SSE 流式/Webhook 四种交互，并与专注工具接入的 MCP 形成横向协作与纵向工具调用的互补格局。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2015_%20Inter-Agent%20Communication%20(A2A)",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "A2A", "MCP", "Google ADK", "多智能体"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 3 · 协作、推理与治理（Ch 15 - 21）",
+  "order": 15,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "A2A 打破了 LangGraph、CrewAI、Google ADK 等异构框架之间的通信孤岛：每个远程智能体作为“不透明服务”暴露 Agent Card，通过标准 JSON-RPC 2.0 协议实现安全发现、任务委派与多模态结果回传。",
+        "takeaways": [
+          "三类核心角色与数字名片：User → A2A Client（客户端 Agent）→ A2A Server（不透明远程 Agent）；通过 JSON 格式的 Agent Card 声明端点、技能、输入输出模态、流式/推送能力及认证方案",
+          "三大发现机制与四大交互模式：发现支持 Well-Known URI（`/.well-known/agent.json`）、企业精选注册表与直接配置；交互覆盖同步请求（`sendTask`/`tasks/send`）、异步轮询、SSE 流式订阅（`sendTaskSubscribe`/`tasks/sendSubscribe`）与 Webhook 推送",
+          "A2A 与 MCP 明确互补：MCP 负责纵向连接 Agent 与外部数据源/工具（构建上下文），A2A 负责横向连接不同框架的 Agent（任务委派、多轮 `input-required` 协同与分布式编排）",
+          "安全底座内建：强制 mTLS 双向加密认证、全面审计日志、Agent Card 显式认证声明，以及仅通过 HTTP Header 传递 OAuth 2.0 Token / API Key（严禁放在 URL 或消息体中）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "A2A 发现与任务通信流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Agent Card 发现 → JSON-RPC 2.0 任务委派（同步/轮询/SSE/Webhook）与 MCP 互补架构",
+        "code": "sequenceDiagram\n  participant User as 用户 (User)\n  participant Client as A2A Client (客户端 Agent)\n  participant Disc as 发现服务 (/.well-known/agent.json 或注册表)\n  participant Server as A2A Server (不透明远程 Agent)\n  participant MCP as 外部工具 / 数据源 (MCP)\n\n  User->>Client: 发起复杂多步骤请求\n  Client->>Disc: 获取目标 Agent Card (技能/端点/认证/流式能力)\n  Disc-->>Client: 返回 Agent Card JSON\n  Client->>Server: HTTP(S) + JSON-RPC 2.0 (mTLS + Header Auth)<br/>sendTask 或 sendTaskSubscribe (带 contextId)\n  Server->>MCP: 调用内部工具/API (如 Google Calendar)\n  MCP-->>Server: 返回外部数据\n  alt 同步 / 异步轮询\n    Server-->>Client: 返回 Task 状态 (working / input-required / completed) + Artifact\n  else SSE 流式 / Webhook 推送\n    Server-->>Client: 实时推送增量状态与 Artifact Parts\n  end\n  Client-->>User: 汇总多智能体协作结果"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（协议 · 交互 · A2A vs MCP · ADK 实战）",
+      "payload": {
+        "items": [
+          {
+            "title": "15.1 核心角色、Agent Card 与三大发现机制",
+            "summary": "A2A 已获 Atlassian、Box、LangChain、MongoDB、Salesforce、SAP、ServiceNow、Auth0 及 Microsoft（Azure AI Foundry / Copilot Studio）等广泛支持。其设计核心是将远程 Agent 视为“不透明（Opaque）”实体，调用方只需读取 Agent Card 即可对接，无需知晓内部实现。",
+            "points": [
+              "三类核心参与者：User（发起请求）、A2A Client（代表用户调度请求的应用或 Agent）、A2A Server（暴露 HTTP 端点的不透明远程 Agent）",
+              "Agent Card（JSON 数字身份）：声明 `name`、`description`、`url`、`version`、`capabilities`（`streaming` / `pushNotifications` / `stateTransitionHistory`）、`authentication.schemes`、`defaultInputModes` / `defaultOutputModes` 与具体 `skills`（含 id、examples、tags）",
+              "发现机制 1 — Well-Known URI：在标准路径 `/.well-known/agent.json` 托管卡片，适合公网或特定域自动发现",
+              "发现机制 2 — 精选注册表（Curated Registries）：集中式目录按条件检索，适合需要统一治理与权限管控的企业环境",
+              "发现机制 3 — 直接配置（Direct Configuration）：静态嵌入或私下共享，适合紧耦合私有系统；所有卡片端点均应通过 ACL、mTLS 或网络隔离加固"
+            ]
+          },
+          {
+            "title": "15.2 异步任务模型、四大交互机制与安全架构",
+            "summary": "A2A 以异步 Task 为基本工作单元，全部通信基于 HTTP(S) + JSON-RPC 2.0 载荷，支持多模态（文本/文件/结构化 JSON/音视频），并用服务端生成的 `contextId` 关联跨轮次上下文。",
+            "table": {
+              "headers": ["交互机制", "典型方法 / 协议", "适用场景", "核心特点"],
+              "rows": [
+                ["同步请求/响应", "JSON-RPC `sendTask` (`tasks/send`)", "快速、即时完成的短任务", "单次同步往返直接返回完整结果"],
+                ["异步轮询", "返回 `working` + Task ID 后定期查询", "耗时较长、无需实时逐字推送的任务", "客户端不被阻塞，周期查询直至 `completed` / `failed`"],
+                ["流式更新（SSE）", "JSON-RPC `sendTaskSubscribe` (`tasks/sendSubscribe`)", "需要实时增量状态或流式生成输出", "服务端单向持久连接推送部分 Artifact Parts"],
+                ["推送通知（Webhook）", "客户端注册 Webhook URL", "超长周期或高算力异步任务", "状态重大变更（如完成）时服务端主动回调，免长连接与轮询"]
+              ]
+            },
+            "points": [
+              "任务与消息结构：Task 历经 `submitted` → `working` → `input-required`（支持多轮追问）→ `completed`/`failed`；Message 含 `attributes` 元数据与多模态 `parts`；产出物称为 `Artifact`（支持增量流式传输）",
+              "四大安全支柱：双向 TLS（mTLS）加密认证、全链路通信审计日志、Agent Card 显式声明认证策略、以及严格通过 HTTP Header 传递 OAuth 2.0 Token / API Key（严禁暴露在 URL 或消息正文）"
+            ]
+          },
+          {
+            "title": "15.3 A2A vs MCP 协议边界与多框架协作场景",
+            "summary": "A2A 与 Anthropic 的 MCP（Model Context Protocol）并非竞争替代关系，而是多智能体架构中正交互补的两大开放标准。",
+            "table": {
+              "headers": ["对比维度", "A2A（Agent2Agent Protocol）", "MCP（Model Context Protocol）"],
+              "rows": [
+                ["核心定位", "横向：Agent 与 Agent 之间的高层通信、任务委派与协同", "纵向：Agent/LLM 与外部数据源、API、工具之间的上下文标准化接口"],
+                ["不透明性", "远程 Agent 内部逻辑与记忆对调用方完全不透明", "向模型暴露结构化 Tool Schema、Resource 与 Prompt 上下文"],
+                ["典型用途", "跨框架协作（ADK ↔ LangGraph ↔ CrewAI）、企业分布式工作流编排、动态调用专家 Agent", "统一挂载数据库、文件系统、Calendar/GitHub 等工具集"],
+                ["协同方式", "外层用 A2A 调度多个独立部署在不同端口的专家 Agent", "每个专家 Agent 内部用 MCP 接入自己专属的业务工具与数据"]
+              ]
+            },
+            "tip": "企业级多智能体落地可借助 Trickle AI 等可视化追踪工具监控与调试跨端口的 A2A 消息流与任务状态跃迁。"
+          },
+          {
+            "title": "15.4 实战代码（Google ADK + Starlette 构建 A2A Calendar Agent Server）",
+            "summary": "原书节选 `google-a2a/a2a-samples` 中的日历智能体，演示如何用 ADK `LlmAgent` 封装 `CalendarToolset`，再通过 `AgentSkill`、`AgentCard`、`ADKAgentExecutor` 与 `A2AStarletteApplication` 将其发布为支持流式传输与 OAuth 回调的标准 A2A HTTP 服务。",
+            "code": "import asyncio, datetime, os, uvicorn\nfrom starlette.applications import Starlette\nfrom starlette.requests import Request\nfrom starlette.responses import PlainTextResponse\nfrom starlette.routing import Route\nfrom google.adk.agents import LlmAgent\nfrom google.adk.tools.google_api_tool import CalendarToolset\n\nasync def create_agent(client_id: str, client_secret: str) -> LlmAgent:\n    toolset = CalendarToolset(client_id=client_id, client_secret=client_secret)\n    return LlmAgent(\n        model=\"gemini-2.0-flash-001\",\n        name=\"calendar_agent\",\n        description=\"An agent that can help manage a user's calendar\",\n        instruction=f\"Manage user's primary calendar using RFC3339 timestamps. Today is {datetime.datetime.now()}.\",\n        tools=await toolset.get_tools(),\n    )\n\ndef main(host: str, port: int):\n    skill = AgentSkill(\n        id=\"check_availability\", name=\"Check Availability\",\n        description=\"Checks a user's availability using Google Calendar\",\n        tags=[\"calendar\"], examples=[\"Am I free from 10am to 11am tomorrow?\"]\n    )\n    agent_card = AgentCard(\n        name=\"Calendar Agent\", description=\"An agent that can manage a user's calendar\",\n        url=f\"http://{host}:{port}/\", version=\"1.0.0\",\n        defaultInputModes=[\"text\"], defaultOutputModes=[\"text\"],\n        capabilities=AgentCapabilities(streaming=True), skills=[skill]\n    )\n    adk_agent = asyncio.run(create_agent(os.getenv(\"GOOGLE_CLIENT_ID\"), os.getenv(\"GOOGLE_CLIENT_SECRET\")))\n    runner = Runner(\n        app_name=agent_card.name, agent=adk_agent,\n        artifact_service=InMemoryArtifactService(),\n        session_service=InMemorySessionService(),\n        memory_service=InMemoryMemoryService(),\n    )\n    agent_executor = ADKAgentExecutor(runner, agent_card)\n    request_handler = DefaultRequestHandler(agent_executor=agent_executor, task_store=InMemoryTaskStore())\n    a2a_app = A2AStarletteApplication(agent_card=agent_card, http_handler=request_handler)\n\n    async def handle_auth(request: Request) -> PlainTextResponse:\n        await agent_executor.on_auth_callback(str(request.query_params.get(\"state\")), str(request.url))\n        return PlainTextResponse(\"Authentication successful.\")\n\n    routes = a2a_app.routes() + [Route(path=\"/authenticate\", methods=[\"GET\"], endpoint=handle_auth)]\n    uvicorn.run(Starlette(routes=routes), host=host, port=port)"
+          },
+          {
+            "title": "15.5 At a Glance（速览法则）与参考文献",
+            "summary": "一页纸掌握 A2A 协议的问题背景、解决方案、适用法则及原书全部 7 篇官方与实战参考文献。",
+            "table": {
+              "headers": ["维度", "核心总结"],
+              "rows": [
+                ["What（问题背景）", "不同框架构建的单个智能体各自孤立，缺乏统一通信语言与发现标准，跨平台集成成本高昂且难以组合复杂能力"],
+                ["Why（解决方案）", "A2A 提供开放的 HTTP + JSON-RPC 2.0 互操作标准，通过 Agent Card 自动发现、不透明任务委派与多种同步/异步交互机制构建模块化多智能体生态"],
+                ["Rule of Thumb（实践法则）", "需要编排两个及以上智能体协作——尤其是跨 ADK / LangGraph / CrewAI 等不同框架、或需动态发现并调用远程专家能力时，应优先采用 A2A"]
+              ]
+            },
+            "links": [
+              {
+                "label": "How to Build Your First Google A2A Project (Trickle.so)",
+                "url": "https://www.trickle.so/blog/how-to-build-google-a2a-project",
+                "note": "含 Python/JS 客户端与服务端及多框架实战演示"
+              },
+              {
+                "label": "Google A2A GitHub Repository",
+                "url": "https://github.com/google-a2a/A2A",
+                "note": "A2A 协议官方规范与开源仓库"
+              },
+              {
+                "label": "Google A2A Samples (Java / Go / Python)",
+                "url": "https://github.com/google-a2a/a2a-samples/tree/main/samples",
+                "note": "涵盖 ADK、LangGraph、CrewAI、Azure AI Foundry、AG2 的官方示例"
+              },
+              {
+                "label": "Google Agent Development Kit (ADK) Docs",
+                "url": "https://google.github.io/adk-docs/",
+                "note": "Google ADK 官方文档"
+              },
+              {
+                "label": "Google Codelabs: Getting Started with A2A Protocol",
+                "url": "https://codelabs.developers.google.com/intro-a2a-purchasing-concierge#0",
+                "note": "官方 Purchasing Concierge 多智能体实战教程"
+              },
+              {
+                "label": "A2A Protocol Official Spec & Agent Discovery",
+                "url": "https://a2a-protocol.org/latest/",
+                "note": "最新版 A2A 协议与发现机制规范"
+              },
+              {
+                "label": "Designing Collaborative Multi-Agent Systems with A2A (O'Reilly Radar)",
+                "url": "https://www.oreilly.com/radar/designing-collaborative-multi-agent-systems-with-the-a2a-protocol/",
+                "note": "O'Reilly 关于基于 A2A 设计协作多智能体系统的架构文章"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "A2A 协议与 Anthropic 的 MCP（Model Context Protocol）在多智能体架构中是什么关系？",
+            "options": [
+              "A. 二者互补：MCP 负责纵向标准化 Agent 与外部工具/数据源的上下文交互，A2A 负责横向跨框架 Agent 间的任务委派与协作",
+              "B. A2A 完全替代 MCP，使用 A2A 后不再需要任何工具接口",
+              "C. MCP 只能用于 Python，A2A 只能用于 Java"
+            ],
+            "answer_index": 0,
+            "explanation": "原书明确指出 A2A 与 MCP 互补：Agent 之间靠 A2A 协作，Agent 内部靠 MCP 访问工具与数据。"
+          },
+          {
+            "id": "q2",
+            "question": "在 A2A 协议中，如果远程智能体执行的是耗时数小时的超长资源密集型任务，且不希望维持长连接或频繁轮询，最适合采用哪种交互机制？",
+            "options": [
+              "A. 同步请求/响应（`sendTask`）",
+              "B. 推送通知（Webhooks）：客户端注册回调 URL，服务端在任务状态重大变更或完成时异步推送",
+              "C. 把整个任务塞进 URL 查询参数里反复刷新"
+            ],
+            "answer_index": 1,
+            "explanation": "同步适合短任务，SSE 适合实时流式增量更新，Webhook 专为超长周期异步任务设计。"
+          },
+          {
+            "id": "q3",
+            "question": "A2A 规范中，客户端通常通过哪个标准化公开路径自动发现远程 Agent 的数字身份（Agent Card）？",
+            "options": [
+              "A. `/.well-known/agent.json`（或企业内部的精选注册表 / 直接配置）",
+              "B. `/etc/passwd`",
+              "C. `/api/v1/prompt_dump`"
+            ],
+            "answer_index": 0,
+            "explanation": "Well-Known URI（`/.well-known/agent.json`）提供自动化发现，企业管控场景则常用 Curated Registries。"
+          },
+          {
+            "id": "q4",
+            "question": "关于 A2A 协议的安全性与“不透明（Opaque）”远程智能体设计，以下哪项描述是正确的？",
+            "options": [
+              "A. 客户端必须读取远程 Agent 的完整内部源码与私有 Prompt 才能通信",
+              "B. 远程 Agent 内部对客户端不透明；通信通过 mTLS 加密与审计日志保障，OAuth 2.0 / API Key 凭据仅通过 HTTP Header 传递，严禁放入 URL 或消息体",
+              "C. 为方便调试，应将 API Key 明文写在 Agent Card 与 URL 中"
+            ],
+            "answer_index": 1,
+            "explanation": "不透明性保障了跨框架封装与信息隔离，mTLS 与 HTTP Header 凭据传递则是 A2A 的核心安全基线。"
+          }
+        ]
+      }
+    }
+  ]
+}

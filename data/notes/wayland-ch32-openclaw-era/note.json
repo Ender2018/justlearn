@@ -1,0 +1,168 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch32-openclaw-era",
+  "title": "第 32 章：OpenClaw 时代",
+  "tl_dr": "OpenClaw 时代标志着 AI Agent 从云端问答走向本地机器自主执行。其核心基础设施是可靠的 Agent Harness：串行准入 → 并行执行 → 串行收尾的三阶段循环、优先 Accessibility Tree 的本地 GUI 控制、exit 2 拦截的用户 Hooks、5 层不可绕过权限引擎以及互补的卡循环探测器。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC32%E7%AB%A0-OpenClaw%E6%97%B6%E4%BB%A3/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "OpenClaw", "Agent Harness", "Hooks", "权限引擎"],
+  "reading_minutes": 13,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 9 · 前沿实践（Ch 27 - 33）",
+  "order": 32,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "本地 Agent Harness 的核心不是工具有多强，而是循环有多可靠：能让 Agent 稳定跑 100 步且在无进展时优雅退出，远胜于第 11 步就幻觉失控。",
+        "takeaways": [
+          "三阶段循环模型兼顾安全、效率与一致性：阶段一串行准入（去重/缓存/5 层权限/审批/Pre-hook）→ 阶段二 `sync.WaitGroup` 并行执行 → 阶段三串行收尾（Post-hook/审计/循环检测/追加上下文）",
+          "本地计算机控制优先使用 macOS Accessibility Tree（AXUIElement 语义引用 ID，抗分辨率变化），坐标点击（Quartz + Retina 缩放 + 长文本剪贴板粘贴）仅作兜底",
+          "Hooks 是属于用户的控制面：4 个事件点（`PreToolUse`、`PostToolUse`、`SessionStart`、`Stop`），`PreToolUse` 返回 `exit 2` 即可拒绝执行并将 stderr 原因反馈给 LLM",
+          "5 层权限引擎（硬封锁 → 配置拒绝 → 复合命令拆解 → 配置允许 → 用户审批）不可绕过，含 Shell 操作符（`&& | > $(...)`）的命令永远不进免审批白名单"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Agent Harness 三阶段与 5 层权限",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "OpenClaw 本地 Agent Harness：上下文压缩 → LLM 推理 → 三阶段工具执行 → 互补循环检测",
+        "code": "flowchart TD\n  Start[\"用户本地任务\"] --> Compact[\"上下文 Token 检查与有界压缩<br/>(60% 迭代注入进度自检 + 反幻觉纠偏)\"]\n  Compact --> LLM[\"远程 LLM 推理 (云端 Gateway)\"]\n  LLM -->|\"无工具调用\"| Final[\"返回最终结果\"]\n  LLM -->|\"含工具调用\"| S1[\"阶段一: 串行准入<br/>去重 / 缓存 -> 5层权限引擎 -> 审批 -> PreToolUse Hook\"]\n  S1 -->|\"拒绝 / exit 2\"| Reject[\"将拒绝原因写回上下文供 LLM 调整\"]\n  Reject --> Compact\n  S1 -->|\"放行\"| S2[\"阶段二: 并行执行 (本地工具)<br/>AX Tree / Quartz / Pinchtab / Bash / File\"]\n  S2 --> S3[\"阶段三: 串行收尾<br/>PostToolUse Hook -> 审计日志 -> 互补循环检测\"]\n  S3 --> Loop{\"循环检测结论?\"}\n  Loop -->|\"Continue\"| Compact\n  Loop -->|\"Nudge\"| Nudge[\"注入轻推提示, 要求调整策略\"]\n  Nudge --> Compact\n  Loop -->|\"ForceStop\"| Stop[\"禁用工具做最终总结并优雅退出\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（32.1 - 32.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "32.1 - 32.3 OpenClaw 范式与 Agent Harness 三阶段循环骨架",
+            "summary": "以 Claude Code、OpenClaw、shan 为代表的本地 Agent 拥有三大不可替代优势：直接访问本地状态（已登录账号/VPN/私有证书）、原生 GUI 语义控制、用户实时可见可中断；代价是没有容器边界，必须主动构建安全约束。Harness 通过三阶段模型、分阶段上下文压缩（带失败冷却）、60% 进度检查点与反幻觉纠偏（拦截“文本假装调工具”）保证长程可靠性。",
+            "points": [
+              "阶段一串行准入：同响应去重 → 跨迭代缓存复用 → 5 层权限检查 → 用户审批暂停 → `PreToolUse` Hook 拦截",
+              "阶段二并行执行：通过准入的多个工具调用用 `sync.WaitGroup` 并发执行，互不阻塞",
+              "阶段三串行收尾：执行 `PostToolUse` Hook → 写审计日志 → 运行多信号循环检测 → 追加上下文（写入文件后 `ReadTracker` 自动失效对应读缓存）",
+              "本地工具 + 远程 LLM 推理架构（薄客户端）：兼顾算力效率、数据外发边界与离线换本地模型（Ollama）的扩展性，配合网络指数退避优雅退出"
+            ]
+          },
+          {
+            "title": "32.4 本地计算机控制两条路：Accessibility Tree 优先、坐标控制兜底",
+            "summary": "操作 GUI 应优先使用语义 API 而非像素坐标。浏览器控制采用 Pinchtab 优先 + chromedp 兜底的双后端，并使用独立浏览器 Profile 完全隔离用户个人 Cookies 与历史。",
+            "table": {
+              "headers": ["控制路线", "底层机制", "优势", "局限与工程处理"],
+              "rows": [
+                ["Accessibility Tree (推荐)", "macOS AXUIElement 递归提取语义树 + 引用 ID（如 `e14`）", "语义精确，不受分辨率和 DPI 缩放影响", "需辅助功能权限，部分 Electron 应用暴露不完整"],
+                ["坐标控制 (兜底)", "Quartz Event Services 模拟键鼠 + 截图视觉反馈", "适用于任意可见像素界面", "自动转换 Retina 缩放；>20 字符走剪贴板（保存→写入→cmd+v→恢复）防丢字；限制图像上下文预算将旧图换占位符"]
+              ]
+            }
+          },
+          {
+            "title": "32.5 - 32.6 用户控制面 Hooks 与 5 层权限引擎",
+            "summary": "Hooks 让用户无需修改 Agent 源码即可注入自有业务规则；5 层权限引擎则是不可绕过的架构约束，硬封锁列表不可通过配置覆盖。",
+            "code": "# .shannon/config.yaml 配置 PreToolUse / PostToolUse Hook\nhooks:\n  PreToolUse:\n    - matcher: \"bash\"\n      command: \"./.shannon/hooks/check-bash.sh\"\n  PostToolUse:\n    - matcher: \"file_edit|file_write\"\n      command: \"./.shannon/hooks/post-edit.sh\"\n\n# check-bash.sh: exit 2 拒绝执行并将 stderr 原因传回 LLM\nCOMMAND=$(python3 -c \"import sys,json; print(json.load(sys.stdin)['tool_input']['command'])\")\nif echo \"$COMMAND\" | grep -q \"prod.*\\.env\\|\\.env\\.production\"; then\n    echo \"拒绝：不允许操作生产配置文件\" >&2\n    exit 2\nfi",
+            "points": [
+              "Hook 安全约束：命令必须是 `./` 相对路径或 `~/.shannon/` 绝对路径，拒绝裸命令名防 PATH 劫持；超时 10 秒强杀整个进程组，输出上限 10KB",
+              "5 层串行权限决策：① 硬封锁常量（`rm -rf /`、`curl * | sh` 不可覆盖）→ ② 配置拒绝列表 → ③ 复合命令拆解（按 `&& || |` 逐段检查）→ ④ 配置允许列表 → ⑤ 用户审批（y/n）",
+              "白名单铁律：含任何 Shell 操作符（`&&`、`|`、`>`、反引号、`$(...)`）的命令永远不进免审批白名单（`ls -la ./` 允许，但 `ls -la | grep .go` 必审批）",
+              "跨工具专项防护：文件工具解析符号链接并拦截 `~/.ssh/*`、`*.pem`、`*credentials*`；HTTP 工具放行 localhost、外网需白名单或审批"
+            ]
+          },
+          {
+            "title": "32.7 - 32.10 互补循环探测器与 OpenClaw 三条核心设计原则",
+            "summary": "模型陷入重复不是 Bug，而是对“再试一次可能成功”的过度乐观。Harness 维护近期调用窗口并运行多组互补探测器，返回 `Continue`、`Nudge`（注入轻推提示）或 `ForceStop`（禁工具总结退出）；窗口内多次 Nudge 自动升级为 ForceStop。",
+            "table": {
+              "headers": ["历史循环探测器", "捕捉的异常模式", "干预动作"],
+              "rows": [
+                ["ConsecutiveDuplicate / ExactDuplicate", "相同工具与参数连续或在窗口内反复出现", "先 Nudge，持续重复则 ForceStop"],
+                ["SameToolError", "同一工具持续返回等价错误", "要求更换方法或停止"],
+                ["FamilyNoProgress / SearchEscalation", "同类工具围绕同一主题打转或尾部搜索无新证据", "Nudge 逐步升级 / 停止搜索"],
+                ["NoProgress / ToolModeSwitch / SuccessAfterError", "工具活跃但无进展、已成功仍做冗余截图验证", "Nudge 提醒尽快收尾或 ForceStop"]
+              ]
+            },
+            "points": [
+              "探测器随事故证据演进：历史 `Sleep` 启发式因误报已被 Kocoro 移除，改由重复调用、无进展信号与空闲 Watchdog 覆盖",
+              "原则一：安全是架构约束，不是事后功能（硬封锁不可绕过）",
+              "原则二：循环检测是 Agent 可靠性的核心（优雅退出比盲目多跑更重要）",
+              "原则三：Hooks 是给人的控制面，不是给 AI 的（用户主权）"
+            ],
+            "tip": "注意版本边界：本章保留的是 2026-07 公开 `shan` Harness 快照用于阐述循环原理，当前 Kocoro 引擎与 Daemon 行为请以公开仓库与第 33 章为准。",
+            "links": [
+              {
+                "label": "【必读】Kocoro 公开引擎与 Daemon 仓库",
+                "url": "https://github.com/Kocoro-lab/Kocoro",
+                "note": "查看当前开源 Agent Harness、Accessibility 工具与权限引擎实现"
+              },
+              {
+                "label": "【延伸】How Claude Code works（Anthropic 官方文档）",
+                "url": "https://code.claude.com/docs/en/how-claude-code-works",
+                "note": "对照理解本地 Agentic Loop、工具与上下文窗口设计"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Agent Harness 的三阶段执行模型中，为什么采用“串行准入 → 并行执行 → 串行收尾”的设计？",
+            "options": [
+              "A. 准入串行保证去重、5 层权限、审批和 Pre-hook 安全可控；执行并行利用 `WaitGroup` 提升吞吐；收尾串行保证审计、循环检测与上下文追加的一致性",
+              "B. 因为 Go 语言不支持串行执行工具",
+              "C. 为了让每个工具都必须弹出两次用户审批框"
+            ],
+            "answer_index": 0,
+            "explanation": "三阶段分离同时满足了安全边界（准入）、执行效率（并行）与状态一致性（收尾）。"
+          },
+          {
+            "id": "q2",
+            "question": "在 `shan` 的 `PreToolUse` Hook 协议中，脚本通过什么方式阻止高危工具执行并让 LLM 知道原因？",
+            "options": [
+              "A. 返回退出码 `0` 并在 stdout 打印警告",
+              "B. 返回退出码 `2`，并将拒绝原因写到 `stderr`（Harness 会把原因回传给 LLM 供其调整策略）",
+              "C. 直接 `kill -9` 杀掉整个 Agent 进程"
+            ],
+            "answer_index": 1,
+            "explanation": "退出码 `0` 允许、`2` 拒绝（仅 PreToolUse 有效）、其他非零为告警不阻止；stderr 反馈使 LLM 能理解约束并换路。"
+          },
+          {
+            "id": "q3",
+            "question": "按照 5 层权限引擎的安全命令白名单规则，为什么 `ls -la ./` 会被自动允许，而 `ls -la | grep .go` 却必须经过审批？",
+            "options": [
+              "A. 因为 `grep` 是高危删除命令",
+              "B. 任何包含 Shell 操作符（`&&`、`|`、`>`、反引号、`$(...)`）的命令永远不进免审批白名单，防止通过管道/拼接绕过权限检查",
+              "C. 因为白名单不支持带参数 `.go` 的命令"
+            ],
+            "answer_index": 1,
+            "explanation": "禁止含 Shell 操作符的命令走自动白名单，配合第 3 层复合命令拆解，彻底堵死命令注入绕过路径。"
+          },
+          {
+            "id": "q4",
+            "question": "在本地 GUI 控制中，为什么优先推荐 macOS Accessibility Tree（AXUIElement）而非纯屏幕坐标点击？",
+            "options": [
+              "A. AX Tree 暴露带引用 ID 的语义 UI 结构，不受屏幕分辨率和 Retina 缩放变化影响，比像素坐标可靠得多",
+              "B. AX Tree 不需要任何系统权限",
+              "C. 坐标点击在 macOS 上完全无法实现"
+            ],
+            "answer_index": 0,
+            "explanation": "语义引用 ID 抗分辨率/布局微调，坐标控制（配 Retina 缩放换算）更适合作为 AX Tree 覆盖不到时的兜底手段。"
+          }
+        ]
+      }
+    }
+  ]
+}

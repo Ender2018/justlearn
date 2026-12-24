@@ -1,0 +1,176 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch21-exploration-discovery",
+  "title": "第 21 章：探索与发现（Exploration and Discovery）",
+  "tl_dr": "探索与发现模式让智能体跳出静态知识与既定解空间，主动步入未知领域挖掘“未知的未知（Unknown Unknowns）”。原书深度剖析了两大标杆多智能体科研系统：Google Co-Scientist（6 大专职智能体 + Elo 锦标赛 + 测试时计算扩展 + 湿实验室验证）与开源 Agent Laboratory（4 阶段全流程 + 教授/博士后/三方审稿人/ML 与软件工程师学术层级 + AgentRxiv 共享库）。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2021_%20Exploration%20and%20Discovery",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["Agentic Design Patterns", "Exploration", "Google Co-Scientist", "Agent Laboratory", "Multi-Agent"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 3 · 协作、推理与治理（Ch 15 - 21）",
+  "order": 21,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "探索与发现是真正智能体系统的最高形态：不再局限于在已知解空间里做优化，而是主动提出假设、设计实验、辩论演进以挖掘“未知的未知”。",
+        "takeaways": [
+          "六大开放式探索领域：科研自动化（新材料/候选药/科学原理）、博弈策略发现（如 AlphaGo）、市场趋势洞察、代码库安全漏洞挖掘、艺术/文学创意生成与个性化教育路径探索",
+          "Google Co-Scientist 六智能体闭环：由主管智能体异步调度 Generation、Reflection、Ranking（Elo 锦标赛辩论）、Evolution、Proximity（邻近度图聚类）与 Meta-review 协同执行“生成—辩论—进化”，结合测试时计算扩展在 GPQA 钻石集达 78.4% Top-1，并通过 AML 药物再利用（KIRA6）、肝纤维化新靶点与 cf-PICIs 抗微生物耐药性湿实验室验证",
+          "Agent Laboratory 学术层级框架：覆盖文献综述（arXiv）→ 实验设计与代码执行（Python/HF）→ LaTeX 论文撰写 → AgentRxiv 知识共享 4 阶段，设置 Professor、Postdoc、3 位差异化 Reviewer、ML Engineer 与 SW Engineer 角色协作",
+          "核心设计哲学是“增强而非取代”：坚持 Scientist-in-the-Loop，并清醒正视开放获取文献偏倚、缺失负面实验结果、LLM 幻觉以及对抗性科研安全审查（1,200 个对抗目标测试）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Google Co-Scientist 探索发现架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Google Co-Scientist 遵循科学方法的“生成 → 反思 → Elo 锦标赛排名 → 进化 → 元审查”迭代闭环",
+        "code": "flowchart TD\n  Goal[\"人类科学家输入科研目标<br/>(Scientist-in-the-Loop + 安全审查)\"] --> Sup[\"Supervisor Agent<br/>(异步调度 + Test-Time Compute Scaling)\"]\n  Sup --> Gen[\"Generation Agent<br/>(文献探索 + 模拟科学辩论产出初始假设)\"]\n  Gen --> Ref[\"Reflection Agent<br/>(同行评审: 正确性/新颖性/质量)\"]\n  Ref --> Rank[\"Ranking Agent<br/>(Elo 锦标赛辩论排序)\"]\n  Rank --> Prox[\"Proximity Agent<br/>(邻近度图聚类假设格局)\"]\n  Rank --> Evo[\"Evolution Agent<br/>(简化/综合/非常规推理优化头部假设)\"]\n  Prox --> Meta[\"Meta-review Agent<br/>(跨评审提炼共性模式并反馈全局)\"]\n  Evo --> Meta\n  Meta -->|\"反馈改进下一轮生成与评审\"| Sup\n  Evo -->|\"输出高分假设与实验方案\"| Lab[\"人类科学家 & 湿实验室验证\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（5 大核心板块）",
+      "payload": {
+        "items": [
+          {
+            "title": "21.1 Google Co-Scientist：六智能体架构与生物医学湿实验室突破",
+            "summary": "Google Research 基于 Gemini 构建的 AI 协同科学家采用主管智能体异步编排 6 大专职智能体，并依托“测试时计算扩展（Test-Time Compute Scaling）”在超过 200 个研究目标上证实：算力投入越大，假设的 Elo 评级与质量持续越高。更重要的是，其发现在三项端到端生物医学实验中获得真实湿实验室验证：",
+            "table": {
+              "headers": ["验证领域", "AI Co-Scientist 发现", "端到端湿实验室 / 专家验证结果"],
+              "rows": [
+                ["GPQA 钻石集基准", "内部 Elo 评级与答案准确率高度一致", "取得 78.4% Top-1 准确率，超越 SOTA 模型与专家“最佳猜测”"],
+                ["急性髓系白血病（AML）药物再利用", "提出此前无临床前证据的全新候选药（如 KIRA6）", "体外实验证实 KIRA6 等药物在临床相关浓度下显著抑制多个 AML 细胞系活力"],
+                ["肝纤维化新靶点发现", "识别全新表观遗传修饰靶点及潜在再利用药物", "人类肝脏类器官实验证实对应药物具有显著抗纤维化活性，其中一药已获 FDA 批准用于他症"],
+                ["抗微生物耐药性（cf-PICIs）", "仅用 2 天提出最高分假设：cf-PICIs 通过结合多种噬菌体尾部扩展宿主范围", "独立重现了一个人类科研团队历经十余年才完成的未发表实验突破"]
+              ]
+            }
+          },
+          {
+            "title": "21.2 增强范式、系统局限与科研安全护栏",
+            "summary": "探索型智能体面对高度开放与高风险的科研领域，必须平衡探索自由度、知识局限与生物/化学安全红线。",
+            "points": [
+              "科学家在环（Scientist-in-the-Loop）：定位为增强人类认知而非完全替代，人类科学家通过自然语言注入灵感、反馈并引导探索方向",
+              "三大已知局限：（1）知识受限于开放获取（Open-Access）文献，可能遗漏付费墙后的关键前人工作；（2）学术界极少发表负面/失败实验结果，导致系统缺乏宝贵的“避坑负样本”；（3）继承底层 LLM 的事实不准确与幻觉风险",
+              "双重安全防线：输入端审查所有研究目标，输出端复核所有生成假设，防止被滥用于危险或不道德研究；在 1,200 个对抗性研究目标测试中稳健拒绝危险输入，并通过可信测试者计划（Trusted Tester Program）渐进开放"
+            ]
+          },
+          {
+            "title": "21.3 Agent Laboratory：四阶段自主科研流水线与学术角色分工",
+            "summary": "Samuel Schmidgall 开源的 Agent Laboratory（MIT 协议）模拟真实高校实验室层级，将科研全周期拆分为 4 个阶段：（1）文献综述（检索分析 arXiv）、（2）实验执行（Python 代码生成运行 + Hugging Face 模型调用 + 实时结果迭代）、（3）报告撰写（LaTeX 学术排版与配图）、（4）知识共享（集成去中心化仓库 AgentRxiv，支持智能体间累积迭代）。",
+            "table": {
+              "headers": ["智能体角色", "核心职责", "协作机制"],
+              "rows": [
+                ["Professor Agent", "科研主管：确立研究议程、定义问题、委派任务、整合论文与代码生成 GitHub `README.md`", "把控全局战略与最终成果汇总"],
+                ["Postdoc Agent", "执行主力：负责方案制定（plan formulation）、实验实施与结果解读（results interpretation）", "在多轮迭代中携带上轮代码、实验结果与审稿人反馈持续改进"],
+                ["ReviewersAgent（三方审稿）", "模拟 3 位不同侧重点的严苛审稿人：实验洞察、领域影响力、原创性新思路", "强制输出 THOUGHT + 16 字段结构化 REVIEW JSON（含 1–10 Overall 与严格二元 Accept/Reject）"],
+                ["ML Engineering Agent", "编写简洁清晰的数据预处理与实验代码，整合文献综述与实验计划", "与博士生/软件工程师通过对话式协作迭代代码"],
+                ["SW Engineer Agent", "指导 ML 工程师保持数据准备代码极简、直接贴合实验目标，避免过度复杂化", "代码质量与简洁性把关"]
+              ]
+            }
+          },
+          {
+            "title": "21.4 Agent Laboratory 实战代码：三方审稿机制与博士后多轮上下文传递",
+            "summary": "为了逼近人类同行评审的立体视角，Agent Laboratory 部署了三位风格迥异的审稿人并要求先写 `THOUGHT` 笔记再输出严格 JSON（禁止 Weak Accept 等模糊骑墙结论，只允许 `Accept` 或 `Reject`）；博士后智能体则在第二轮自动注入历史实验代码、结果与审稿意见实现闭环演进。",
+            "code": "class ReviewersAgent:\n    def __init__(self, model=\"gpt-4o-mini\", openai_api_key=None):\n        self.model, self.openai_api_key = model, openai_api_key\n\n    def inference(self, plan, report):\n        reviewers = [\n            \"Harsh but fair reviewer expecting good experiments that lead to insights.\",\n            \"Harsh and critical reviewer looking for an impactful idea in the field.\",\n            \"Harsh but open-minded reviewer looking for novel ideas not proposed before.\",\n        ]\n        # get_score() 强制模型输出 THOUGHT + 严格 JSON（Summary/Strengths/Weaknesses/.../Decision: Accept|Reject）\n        scores = [\n            get_score(outlined_plan=plan, latex=report, reward_model_llm=self.model,\n                      reviewer_type=r, openai_api_key=self.openai_api_key)\n            for r in reviewers\n        ]\n        return \"\\n\".join(f\"Reviewer #{i+1}:\\n{s}\" for i, s in enumerate(scores))\n\nclass PostdocAgent(BaseAgent):\n    def context(self, phase):\n        prev = f\"Prev code: {self.prev_results_code}\\nReviewer: {self.reviewer_response}\" if self.second_round else \"\"\n        if phase == \"plan formulation\":\n            return (prev, f\"Current Literature Review: {self.lit_review_sum}\")\n        if phase == \"results interpretation\":\n            return (prev, f\"Plan: {self.plan}\\nCode: {self.results_code}\\nResults: {self.exp_results}\")"
+          },
+          {
+            "title": "21.5 At a Glance 速览法则、工程坑与原书参考文献",
+            "summary": "What：静态知识与封闭优化无法应对开放式未知问题；Why：通过多智能体模拟科学方法（假设生成—同行批判—锦标赛排序—实验验证—知识累积）主动发现“未知的未知”；Rule of Thumb：适用于解空间未完全定义的开放复杂领域（科研、市场趋势、漏洞挖掘、创意生成）。",
+            "tip": "工程避坑：（1）开放式探索天然面临“探索—利用困境（Exploration-Exploitation Dilemma）”，必须设定明确的迭代轮次/算力预算（如 `max_steps=100`）与结构化评审门禁（如强制二元 `Accept/Reject`），防止智能体无休止发散却产不出可验证成果；（2）对生成的假设与实验结论务必引入外部实证或人工复核，切勿把模型内部自洽当成客观真理。",
+            "links": [
+              {
+                "label": "Exploration-Exploitation Dilemma (Wikipedia)",
+                "url": "https://en.wikipedia.org/wiki/Exploration%E2%80%93exploitation_dilemma",
+                "note": "强化学习与不确定性决策中的核心探索-利用权衡理论"
+              },
+              {
+                "label": "Google Co-Scientist 官方博客",
+                "url": "https://research.google/blog/accelerating-scientific-breakthroughs-with-an-ai-co-scientist/",
+                "note": "6 智能体架构、GPQA 基准与生物医学湿实验室验证详情"
+              },
+              {
+                "label": "Agent Laboratory (GitHub)",
+                "url": "https://github.com/SamuelSchmidgall/AgentLaboratory",
+                "note": "MIT 开源自主科研多智能体框架完整源码"
+              },
+              {
+                "label": "AgentRxiv: Towards Collaborative Autonomous Research",
+                "url": "https://agentrxiv.github.io/",
+                "note": "自主研究智能体去中心化论文共享与累积发现平台"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Google Co-Scientist 的 6 大专职智能体架构中，Ranking Agent 与 Proximity Agent 分别承担什么职责？",
+            "options": [
+              "A. Ranking Agent 负责写 LaTeX 论文，Proximity Agent 负责发送邮件",
+              "B. Ranking Agent 采用基于 Elo 的锦标赛模拟科学辩论对假设排名，Proximity Agent 计算邻近度图以聚类相似想法并辅助探索假设格局",
+              "C. 两者功能完全相同，仅用于双机热备",
+              "D. Ranking Agent 负责删除所有新假设，Proximity Agent 负责测量服务器物理距离"
+            ],
+            "answer_index": 1,
+            "explanation": "Co-Scientist 通过 Elo 锦标赛辩论实现相对质量排序，并用邻近度图聚类避免重复探索、看清假设分布全景。"
+          },
+          {
+            "id": "q2",
+            "question": "关于 Google Co-Scientist 的局限性，原书明确指出了哪三类现实约束？",
+            "options": [
+              "A. 仅依赖开放获取文献可能遗漏付费墙后关键研究、缺乏未发表的负面实验结果、以及继承底层 LLM 的潜在事实不准确/幻觉",
+              "B. 无法处理英语文本、不支持多智能体协作、不能接入互联网",
+              "C. 只能用于数学竞赛，无法用于任何生物医学研究",
+              "D. 没有任何局限性，已可完全取代人类科学家"
+            ],
+            "answer_index": 0,
+            "explanation": "开放获取文献偏差、学术界负面结果缺失与 LLM 幻觉是当前科研智能体的三大核心局限，因此必须坚持 Scientist-in-the-Loop。"
+          },
+          {
+            "id": "q3",
+            "question": "在 Agent Laboratory 的 `get_score` 审稿人提示词设计中，对 JSON 输出中的 `Decision` 字段做了什么特殊硬性规定？",
+            "options": [
+              "A. 允许自由填写 Weak Accept、Borderline Reject 等任意模糊表述",
+              "B. 禁止使用 Weak Accept / Borderline 等骑墙表述，只允许严格输出 `Accept` 或 `Reject` 以支持自动化解析与明确门禁决策",
+              "C. 要求所有论文一律输出 Accept",
+              "D. 只需要输出一段纯文本散文，不需要 JSON"
+            ],
+            "answer_index": 1,
+            "explanation": "强制严格二元决策（Accept/Reject）配合作前 `THOUGHT` 推理与 16 个结构化字段，确保下游自动化流程可稳定解析并触发二轮改进。"
+          },
+          {
+            "id": "q4",
+            "question": "探索与发现模式（Exploration and Discovery）与常规优化模式最本质的区别是什么？",
+            "options": [
+              "A. 探索与发现只在预先写死的规则树里调超参数",
+              "B. 探索与发现不局限于在预定义解空间内做被动响应或局部优化，而是主动进入陌生领域提出假设、实验探索并挖掘“未知的未知（Unknown Unknowns）”",
+              "C. 探索与发现不需要任何安全审查或人工监督",
+              "D. 探索与发现只能由单个无工具的 LLM 完成"
+            ],
+            "answer_index": 1,
+            "explanation": "常规优化在已知解空间求极值，探索与发现则面向开放式复杂领域主动扩展认知边界、生成全新知识。"
+          }
+        ]
+      }
+    }
+  ]
+}

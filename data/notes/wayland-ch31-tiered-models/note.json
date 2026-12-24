@@ -1,0 +1,178 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch31-tiered-models",
+  "title": "第 31 章：分层模型策略",
+  "tl_dr": "分层路由通过 Small (50%) / Medium (40%) / Large (10%) 三层架构将月账单从 $90,000 降至 $19,200（节省 78.7%），但核心难点在于准确评估复杂度。Shannon 用“小模型打分 + 启发式兜底 + 阈值映射”路由，辅以能力矩阵优先、4 步选源、熔断器（±10% 抖动）与同层 Fallback、双层限流、集中定价及响应缓存。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC31%E7%AB%A0-%E5%88%86%E5%B1%82%E6%A8%A1%E5%9E%8B%E7%AD%96%E7%95%A5/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "模型路由", "成本优化", "熔断器", "Python"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 9 · 前沿实践（Ch 27 - 33）",
+  "order": 31,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "“分层路由能节省近 80% 成本”的前提是精准判断任务复杂度与模型能力边界；能力匹配永远优先于成本优化，且缓存比分层更省钱。",
+        "takeaways": [
+          "三层参考分布 50% Small / 40% Medium / 10% Large：按 100 万次调用（1K in / 1K out）算例，全用 Large 需 $90,000/月，分层仅需 $19,200/月（降 78.7%）；若 Large 占比持续 >20% 需立即排查复杂度打分",
+          "复杂度评估采用“小模型 JSON 打分（每次仅 ~$0.0001，避免一次 Large 误路由可抵 900 次判断）+ 关键词/长度启发式兜底”，再由 `simple_threshold: 0.3`、`medium_threshold: 0.5` 映射层级",
+          "韧性路由靠每 Provider 独立熔断器（5 次瞬时错误打开 → 60s ±10% 随机抖动冷却 → half-open 探测）与同层一次 Fallback；但调用方显式指定 Provider override 时绝不静默降级",
+          "避开四大坑：重要任务预留 10–20% 预算支持质量不达标自动升级、先筛能力矩阵（视觉/推理/长上下文）再按成本选型、切忌单 Provider 无退路、开启响应与 Prompt 缓存"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "分层路由与韧性熔断架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Shannon 分层模型路由全链路：缓存 → 复杂度打分 → 能力过滤 → 4 步选源 → 熔断与同层 Fallback",
+        "code": "flowchart TD\n  Req[\"LLM 请求\"] --> Cache{\"命中响应缓存?<br/>(prompt_cache TTL)\"}\n  Cache -->|\"命中\"| RetCache[\"直接返回缓存结果 (零成本)\"]\n  Cache -->|\"未命中\"| Cap[\"1. 能力矩阵筛选<br/>(vision / reasoning / coding / 1M ctx)\"]\n  Cap --> Score[\"2. 复杂度评估<br/>小模型打分 (失败退回启发式规则)\"]\n  Score --> Tier{\"3. 阈值映射层级\"}\n  Tier -->|\"< 0.3\"| Small[\"Small 层 (目标 ~50%)\"]\n  Tier -->|\"0.3 - 0.5\"| Med[\"Medium 层 (目标 ~40%)\"]\n  Tier -->|\" >= 0.5\"| Large[\"Large 层 (目标 ~10%)\"]\n  Small & Med & Large --> Sel[\"4. LLMManager._select_provider<br/>Override > 指定模型 > 层级优先级 > 注册表\"]\n  Sel --> CB{\"熔断器状态?\"}\n  CB -->|\"Open\"| Next[\"跳过, 选同层下一健康 Provider\"]\n  CB -->|\"Closed / Half-Open\"| Call[\"限流后发起调用\"]\n  Call -->|\"瞬时失败 (429/5xx/超时)\"| FB[\"同层 Fallback 重试一次<br/>(Override 模式不 Fallback)\"]\n  Call -->|\"成功\"| Metric[\"集中定价计费 + Prometheus 指标<br/>(按 tier / session / task 统计)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（31.1 - 31.11）",
+      "payload": {
+        "items": [
+          {
+            "title": "31.1 - 31.3 三层模型架构与 78.7% 成本节省数学",
+            "summary": "用顶级模型回答“今天周几”是典型的“过度服务”（$0.12 vs $0.008，价差 15 倍）。Shannon 在 `config/models.yaml` 中将模型划分为 Small/Medium/Large 三层，每层按 `priority` 排列 10–14 个 Provider 实现高可用切换。",
+            "table": {
+              "headers": ["层级", "目标占比", "适用场景", "示例费率 (In/Out per 1K)", "月成本 (1M 调用 50/40/10)"],
+              "rows": [
+                ["Small (1x)", "~50%", "简单问答、格式化、分类", "$0.001 / $0.005 (Haiku 4.5)", "500K × $0.006 = $3,000"],
+                ["Medium (3–5x)", "~40%", "标准分析、总结、代码辅助", "$0.003 / $0.015 (Sonnet 4.5)", "400K × $0.018 = $7,200"],
+                ["Large (15x)", "~10%", "复杂推理、深度分析、综合", "$0.015 / $0.075 (Opus 4.1 基线)", "100K × $0.090 = $9,000（合计 $19,200 vs 全 Large $90,000）"]
+              ]
+            }
+          },
+          {
+            "title": "31.4 复杂度分析：小模型打分 + 启发式兜底 + 阈值映射",
+            "summary": "Orchestrator 用 `simple_threshold: 0.3` 与 `medium_threshold: 0.5` 将复杂度分数映射到三层（显式 `model_tier` 最高优先，研究类工作流按策略直选层级，最终综合默认 `large`）。Python 端 `complexity.py` 默认用 Small 模型 `temperature=0.0` 输出 JSON 分数，失败时退回“首个命中即生效”的启发式规则链。",
+            "code": "// go/orchestrator/internal/workflows/strategies/strategy_helpers.go\nif complexity, ok := context[\"complexity\"].(float64); ok {\n    if complexity < simpleThreshold {       // < 0.3\n        return \"small\"\n    } else if complexity < mediumThreshold { // 0.3 ~ 0.5\n        return \"medium\"\n    }\n    return \"large\"                           // >= 0.5\n}",
+            "table": {
+              "headers": ["启发式首个命中规则（兜底链）", "推荐模式", "固定分数"],
+              "rows": [
+                ["含 calculate / compute / add / subtract 等", "standard", "0.4（需要计算/工具绝不算 simple）"],
+                ["含 simple / what is / define / list 或 <50 字符", "simple", "0.2"],
+                ["含 analyze / compare / explain / describe", "standard", "0.5"],
+                ["含 implement / design / create / build 或 >200 字符", "complex", "0.8"],
+                ["可用工具数 >5（附加修正）", "叠加", "+0.2（上限 1.0）"]
+              ]
+            }
+          },
+          {
+            "title": "31.5 - 31.6 LLMManager 统一路由、熔断器与同层 Fallback",
+            "summary": "`LLMManager._select_provider` 严格按四级优先级选源：① Provider Override（不可用或熔断打开直接报错，不悄悄换源）→ ② 指定模型（选首个健康 Provider）→ ③ 层级优先级列表（跳过已熔断）→ ④ 注册表默认/Fallback。",
+            "code": "# 每个 Provider 独立 _CircuitBreaker 状态机\nclosed --(5 次瞬时失败: 超时/429/5xx)--> open --(60s ±10% 随机抖动冷却)--> half-open\n   ^                                                                          |\n   +-----------------------------(探测调用成功)--------------------------------+",
+            "points": [
+              "只计瞬时错误：4xx 参数写错是调用方 Bug，绝不计入熔断计数",
+              "冷却加 ±10% 随机抖动（jitter）：避免大批量 Worker 在同一瞬间齐发探测把刚恢复的 Provider 再次打挂",
+              "探测失败即重开：half-open 时失败计数不清零，再错一次立即回到 open",
+              "Fallback 边界：`complete()` 仅在同层找下一个健康 Provider 重试一次；跨层级降级由上层调用方决定"
+            ]
+          },
+          {
+            "title": "31.7 - 31.11 能力矩阵、双层限流、集中定价与四大常见坑",
+            "summary": "先通过 `model_capabilities`（`multimodal_models`、`thinking_models`、`coding_specialists`、`long_context_models`）筛选具备能力的模型，再从 `small` 起选最便宜的。限流在 Go workflow（按 `60s/rpm` 计算 sleep 上限 60s）与 Python `RateLimiter`（60s 滑动窗口 + 并发限制）双层协同执行；Go 与 Python 共用 `config/models.yaml` 的 `pricing` 单一事实源。",
+            "table": {
+              "headers": ["层级限流 (config/models.yaml)", "RPM 上限", "TPM 上限", "设计意图"],
+              "rows": [
+                ["small", "120", "200,000", "快且便宜，允许更高并发与调用频次"],
+                ["medium", "60", "100,000", "平衡吞吐与成本"],
+                ["large", "30", "50,000", "慢且昂贵，严控频率守住账单"]
+              ]
+            },
+            "points": [
+              "坑 1 过度信任初始复杂度估计：重要任务应检查结果质量，不达标时自动升级层级（预留 10–20% 升级预算并统计升级率反哺调优）",
+              "坑 2 忽略能力差异：含图像输入却只因便宜路由到纯文本 Small 模型必然失败",
+              "坑 3 单 Provider 无 Fallback：永远经由 `LLMManager` 按层级路由而非硬编码单一厂商",
+              "坑 4 忽略缓存：开启 `prompt_cache` 响应缓存 + 厂商侧 System Prompt Caching（可省 50%+ 输入成本），零调用永远比小模型更便宜"
+            ],
+            "tip": "持续监控带 `tier` 标签的 Prometheus 指标 `llm_requests_total` 与 `llm_manager_cost_usd_total`：一旦 `large` 占比超过 20%，优先检查复杂度分类 Prompt 与阈值。",
+            "links": [
+              {
+                "label": "【必读】config/models.yaml（三层路由 + 能力矩阵 + 限流 + 集中定价）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/config/models.yaml",
+                "note": "分层策略落地的单一配置事实源"
+              },
+              {
+                "label": "【选读】llm_provider/manager.py（LLMManager 路由与熔断）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_provider/manager.py",
+                "note": "看 _select_provider、_CircuitBreaker 与 _get_fallback_provider 实现"
+              },
+              {
+                "label": "【选读】llm_service/api/complexity.py（复杂度评估 API）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/api/complexity.py",
+                "note": "看 Small 模型打分 Prompt 与 _heuristic_analysis 规则链"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 `LLMManager` 的熔断器（`_CircuitBreaker`）设计中，为什么冷却时间（默认 60 秒）要加上 ±10% 的随机抖动（jitter）？",
+            "options": [
+              "A. 防止大量并发 Worker 在同一时刻同时去探测正在恢复的 Provider，引发惊群效应再次将其打挂",
+              "B. 为了随机省下 10% 的 API 费用",
+              "C. 因为 Python 的 `time.sleep` 不支持整数秒"
+            ],
+            "answer_index": 0,
+            "explanation": "随机抖动将探测流量分散到时间窗口内，是分布式系统保护正在恢复的下游服务的标准做法。"
+          },
+          {
+            "id": "q2",
+            "question": "当调用方显式指定了 `provider override`（强制要求使用某特定 Provider），而该 Provider 恰好失败或熔断打开时，Shannon 的正确行为是？",
+            "options": [
+              "A. 悄悄切换到其他同层级的健康 Provider，不告知调用方",
+              "B. 直接报错，不做静默 Fallback，避免掩盖调用方显式指定源的故障",
+              "C. 自动降级到缓存里的任意旧响应"
+            ],
+            "answer_index": 1,
+            "explanation": "显式 Override 代表调用方有强约束（如合规/排障/特定特性），悄悄换源会掩盖真实故障。"
+          },
+          {
+            "id": "q3",
+            "question": "在任务路由决策中，如果一个请求包含图片输入但文本很短（复杂度分数仅 0.2），系统应当如何选型？",
+            "options": [
+              "A. 严格按复杂度 <0.3 选择最便宜的纯文本 Small 模型",
+              "B. 能力匹配优先于成本优化：先从 `model_capabilities.multimodal_models` 筛出支持视觉的模型，再在其中按层级挑最便宜的",
+              "C. 直接丢弃图片，只处理文本"
+            ],
+            "answer_index": 1,
+            "explanation": "能力矩阵过滤必须先于成本分层，确保选出的模型真正能完成任务。"
+          },
+          {
+            "id": "q4",
+            "question": "在监控分层路由的 Prometheus 指标 `llm_requests_total{tier=...}` 时，如果发现 `large` 占比持续超过 20%，最可能说明什么？",
+            "options": [
+              "A. 复杂度打分逻辑或阈值配置可能偏激进（大量本可由 Small/Medium 处理的任务被误路由到 Large），需要排查调优",
+              "B. Small 模型肯定已经全部宕机且无法恢复",
+              "C. 说明缓存命中率达到了 100%"
+            ],
+            "answer_index": 0,
+            "explanation": "50/40/10 是经验参考基准，Large 占比异常偏高往往是复杂度分类漂移或过度服务的首要信号。"
+          }
+        ]
+      }
+    }
+  ]
+}

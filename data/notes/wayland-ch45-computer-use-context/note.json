@@ -1,0 +1,167 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch45-computer-use-context",
+  "title": "第 45 章：Computer Use 上下文管理",
+  "tl_dr": "Computer Use 同时快速膨胀文本观察与截图图像两类载荷：通过四项独立控制（24,000 rune 单次观察上限、3 条文本窗口、1 条浏览器截图窗口、50 条全局图像上限）按生成方精准裁剪；保留 `tool_use_id` 配对并用确定性、幂等的占位文本披露损失以保护 Prompt Cache，且严格分离 Prompt 视图裁剪与底层文件/审计保留。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC45%E7%AB%A0-Computer-Use%E4%B8%8A%E4%B8%8B%E6%96%87%E7%AE%A1%E7%90%86",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Computer Use", "上下文管理", "Prompt Cache", "Go"],
+  "reading_minutes": 13,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 45,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "当前视口是可操作证据，十一个过时视口是昂贵负担——但绝不能用一刀切的全局图像上限去误伤用户上传与批量视觉比较任务。",
+        "takeaways": [
+          "四种独立控制各管一类失败：采集时按 rune 截断单次观察（24,000 rune，标记计入上限内）；组装时做文本老化窗口（3 条）、按 GUI 工具身份限定的浏览器截图窗口（1 条）与全局图像上限（50 条）",
+          "先跑窄范围的浏览器图像裁剪、再跑宽松的全局图像上限：把激进预算限定给真正需要它的生成方，不惩罚用户上传参考图或 `file_read` 图表",
+          "保留对话契约与 Prompt Cache：绝不直接删 `tool_result` 块，而是保留 `tool_use_id` 配对并用确定性、字节稳定、幂等的占位文本披露损失（`obs_window` / `browser_img_strip` / `img_strip`）",
+          "Prompt 裁剪只是请求视图，绝不等于删除底层截图文件、抹去审计轨迹或撤销用户素材；必须按真实多场景序列调优而非凭 token 焦虑一刀切"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "四项控制与流水线执行顺序",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "采集时单次截断 → 组装时按窄到宽顺序幂等过滤（浏览器图像 → 全局图像 → 文本窗口）",
+        "code": "flowchart TD\n  Raw[\"GUI / 浏览器工具返回观察与截图\"] --> Cap[\"1. 采集时单次观察上限<br/>按 rune 截断至 24,000 (含截断标记)\"]\n  Cap --> Store[\"写入会话历史 (保留底层文件与审计)\"]\n  Store --> Asm[\"组装下一次模型请求视图\"]\n  Asm --> F1[\"2. 浏览器截图过滤器 (窄范围)<br/>沿 tool_use_id 仅限 GUI 工具, 留最新 1 条\"]\n  F1 --> F2[\"3. 全局图像过滤器 (宽范围)<br/>顶层+嵌套图像上限 50 条 (保护用户上传)\"]\n  F2 --> F3[\"4. 文本观察窗口<br/>最新 3 条完整, 更早替换为单行存根\"]\n  F3 --> Cache[\"幂等占位文本 (字节稳定)<br/>保 tool_use_id 配对 + 护 Prompt Cache\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（45.1 - 45.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "45.1 - 45.2 四种控制，对应四种不同失败",
+            "summary": "Computer-use 上下文不是单一预算，而是半衰期不同的多类载荷（12 步操作后有 11 个已不存在的旧视口，但也可能有需要全部 12 张图的批量比较任务；单份 DOM 也可能高达 80,000 字符）。把四种控制合并成单一 `max_context_items` 只会让任何调整都破坏其他工作负载。",
+            "table": {
+              "headers": ["控制维度", "公开快照默认值", "负责防御的失败模式"],
+              "rows": [
+                ["单次观察文本上限", "24,000 个 rune", "单个巨大页面或无障碍树转储（如 80K DOM）直接主宰 prompt"],
+                ["文本观察窗口", "3 条", "多步操作累积的大量过时页面文本状态"],
+                ["浏览器/GUI 截图窗口", "1 条含图消息", "11 张已失效的旧视口拖垮导航上下文"],
+                ["全局含图消息上限", "50 条", "浏览器任务之外失控的图像历史，同时保护批量视觉任务"]
+              ]
+            }
+          },
+          {
+            "title": "45.3 采集时限大小，组装时处理老化",
+            "summary": "单次上限（24,000 rune）在 GUI 结果首次进入上下文时生效，按 rune 而非字节计数防止切断中日文/emoji，且把自说明标记算入上限内；文本窗口则在每次组装请求时生效，运行在通用上下文压缩（第 37 章）之前，更早淘汰已失效的 GUI 状态。",
+            "code": "// 采集时截断标记（计入 24,000 rune 上限内）:\n[browser observation truncated: 81342 chars total]\n\n// 组装时老化替换的单行存根:\n[elided browser observation: browser_snapshot, was 23811 chars]\n\n// 过时截图替换为确定性文本块（保留 tool_use_id）:\n[previous screenshot removed to save context]"
+          },
+          {
+            "title": "45.4 - 45.6 生成方隔离、契约保留与幂等性护缓存",
+            "summary": "浏览器截图过滤器先识别 GUI 工具族调用，再沿 `tool_use_id` 匹配结果，只对它们施加“留最新 1 张”窗口；随后全局过滤器才在已经变薄的历史上施加 50 条上限，从而保护用户上传图与非 GUI 工具图表。",
+            "points": [
+              "保留对话契约：绝不直接删除 `tool_result` 块（会导致 Assistant 的 `tool_use` 悬空被 Provider 拒绝），只替换内部载荷并显式披露信息已移除，严禁静默删除",
+              "幂等性即计费保护：过滤器在重复模型调用前运行，生命周期必须满足 `full observation -> one deterministic placeholder -> byte-stable thereafter`；若每轮改写存根会导致第 39 章的 Prompt Cache 每次都在同一位置失效",
+              "可观测遥测：首次修改时发射 `obs_window`、`browser_img_strip` 或 `img_strip` 缓存压缩事件及新旧哈希，无变化的重访不发事件"
+            ]
+          },
+          {
+            "title": "45.7 - 45.8 Prompt 保留 ≠ 文件保留，以及按真实序列调优",
+            "summary": "四项控制操作的只是模型请求的“消息视图”，与审计保留、本地临时截图清理、用户素材所有权完全解耦——否则“省上下文”就会变成“销毁调试错误点击的证据”。",
+            "points": [
+              "四条独立生命周期：Prompt 保留（模型下次收什么）、会话/审计保留（运维事后重建）、临时文件清理（本地字节何时删）、用户素材所有权",
+              "六类真实调优测试序列：跨页导航、需比较前后状态的模态框、批量用户上传图像、超大 CJK 无障碍树、同一历史重复过滤（验幂等）、存根化后持久化恢复",
+              "观测指标：同时盯住任务成功率、模型调用数、输入 token、缓存漂移与重复观察率（若 Agent 反复重截同一画面，说明窗口过紧或占位文本抹掉了关键信号）"
+            ]
+          },
+          {
+            "title": "45.9 - 45.10 常见陷阱与快照证据",
+            "summary": "Computer Use 上下文管理将 Part 10 的压缩、预算、缓存稳定性、操控与时间纪律全部汇入高观察负载工作流。",
+            "points": [
+              "避坑：所有工作负载共用一个图像上限（导航与批量视觉比较冲突）",
+              "避坑：只有窗口没有单项上限（单份超大 DOM 撑爆），或只有上限没有窗口（大量合法小观察累积）",
+              "避坑：按字节而非 rune 截断（切断多字节 UTF-8 字符）",
+              "避坑：非幂等占位文本反复弄脏前缀破坏 Prompt Cache，或裁剪 prompt 时顺手删除底层截图文件"
+            ],
+            "links": [
+              {
+                "label": "【源码】observation_window.go（四项默认值 L11 / rune 截断 L84 / 文本窗口 L134 / 浏览器图像过滤 L212）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/observation_window.go#L11",
+                "note": "Kocoro 4ec6772 Computer Use 观察窗口与图像裁剪核心实现"
+              },
+              {
+                "label": "【源码】loop.go（过滤执行顺序 L3253 / GUI 入栈截断 L4742 / 全局图像过滤 L5911）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/loop.go#L3253",
+                "note": "查看浏览器专属 → 全局图像 → 文本窗口的精确管线顺序"
+              },
+              {
+                "label": "【源码】runner.go L2737（Daemon 接入四项独立控制）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/daemon/runner.go#L2737",
+                "note": "验证四项配置如何分别注入运行时"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么不能用一条全局的“只保留最新 1 张图”规则来管理 Computer Use 的图像上下文？",
+            "options": [
+              "A. 浏览器导航确实通常只需最新视口，但全局一刀切会误伤用户上传的多张参考图、图表或“比较这 12 张截图”的批量视觉任务；必须先按 GUI 工具身份窄范围裁剪，再用宽松的全局上限（如 50 条）兜底",
+              "B. 因为大模型不支持接收 1 张图片",
+              "C. 因为浏览器截图比用户图片小得多"
+            ],
+            "answer_index": 0,
+            "explanation": "把激进预算限定给真正需要它的生成方（GUI 工具族），同时把宽松预算留给用户上传与批量视觉任务。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么要把过时的截图或观察文本替换成**确定性、幂等**的占位文本，而不是直接删除 `tool_result` 块或每轮生成带时间戳的存根？",
+            "options": [
+              "A. 直接删除会破坏 `tool_use` / `tool_result` 配对导致 Provider 拒单；非幂等存根会导致每轮前缀字节变化，使 Prompt Cache 反复失效",
+              "B. 只是为了让 JSON 文件行数保持不变",
+              "C. 因为 Provider 强制要求每条消息里都出现 `removed` 单词"
+            ],
+            "answer_index": 0,
+            "explanation": "保留配对维护协议合法性，显式占位披露信息损失，字节稳定的幂等性则直接保护 Prompt Cache 命中率与计费。"
+          },
+          {
+            "id": "q3",
+            "question": "为什么单次观察截断（24,000）要按 **rune** 而不是按 **字节（byte）** 计数，且把截断标记算在上限之内？",
+            "options": [
+              "A. 按字节截断可能从中文、日文或 emoji 的多字节 UTF-8 编码中间切断产生乱码，且让非英文获得更少有效上下文；标记计入上限则保证返回文本绝不悄悄超标",
+              "B. 因为 Go 语言无法计算字符串字节长度",
+              "C. 因为按 rune 计数总是比按字节计数返回更多字节"
+            ],
+            "answer_index": 0,
+            "explanation": "rune 边界安全保证多语言文本无损截断，标记内置上限确保硬预算严格成立。"
+          },
+          {
+            "id": "q4",
+            "question": "在组装模型请求时裁掉旧的浏览器截图后，应该同时删除磁盘上的原始截图文件和审计记录吗？",
+            "options": [
+              "A. 应该，这样才能真正释放上下文窗口",
+              "B. 不应该；Prompt 裁剪只操作发送给模型的消息视图，审计轨迹、临时文件清理与用户素材所有权是各自独立的生命周期，混在一起会销毁事后排查错误点击的证据",
+              "C. 只有发生错误时才删除底层文件"
+            ],
+            "answer_index": 1,
+            "explanation": "上下文策略绝不能意外变成数据保留策略，必须将 Prompt 视图与存储/审计生命周期彻底分离。"
+          }
+        ]
+      }
+    }
+  ]
+}

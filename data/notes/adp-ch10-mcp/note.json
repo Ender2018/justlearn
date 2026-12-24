@@ -1,0 +1,178 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch10-mcp",
+  "title": "第 10 章：模型上下文协议（Model Context Protocol, MCP）",
+  "tl_dr": "MCP 是连接任意 LLM 与外部数据源、工具和提示模板的开放标准“万能插座”：深度对比 MCP 与传统工具函数调用的 5 大差异，拆解 C/S 五步交互流、传输层（STDIO vs Streamable HTTP/SSE）与 API 确定性设计陷阱，并完整落地 Google ADK `MCPToolset` 与 FastMCP 服务端实战代码。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2010_%20Model%20Context%20Protocol%20(MCP)",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "MCP", "Google ADK", "FastMCP"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 2 · 记忆、协议与控制（Ch 08 - 14）",
+  "order": 10,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "如果说传统 Tool Function Calling 是给 AI 配几把专有定制扳手，MCP 就是统一的标准化电源插座系统——任何兼容客户端都能动态发现并插拔任意兼容服务器暴露的 Resources、Prompts 与 Tools。",
+        "takeaways": [
+          "三原语 + 客户端/服务器架构：MCP Server 统一暴露静态数据（Resources）、交互模板（Prompts）与可执行动作（Tools）；MCP Client（宿主应用/智能体）支持运行时动态发现（Just-in-Time Discovery）而无需重新部署",
+          "两大底层传输机制：本地同机进程间通信用基于 STDIO 的 JSON-RPC（高速、适合敏感数据）；远程跨组织共享用 Streamable HTTP / SSE（可扩展、易复用）",
+          "两大易踩的底层 API 陷阱：切忌把遗留 API 原封不动套壳（缺少过滤/排序等确定性能力会拖垮非确定性智能体）；MCP 不保证数据格式对智能体友好（如直接吐原始 PDF 而非 Markdown 会让无法解析 PDF 的 Agent 寸步难行）",
+          "Google ADK + FastMCP 全栈落地：ADK 通过 `MCPToolset` 搭配 `StdioServerParameters`（`npx`/`python3`/`uvx`）或 `HttpServerParameters` 消费任意服务（支持 `tool_filter` 最小权限裁剪）；FastMCP 用 `@mcp_server.tool` 自动根据类型提示与 Docstring 生成 Schema"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "MCP 客户端-服务器五步交互图",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "MCP 四层组件与五步标准交互协议（Discovery → Formulation → Call → Execution → Context Update）",
+        "code": "sequenceDiagram\n  participant LLM as \"LLM 核心智能\"\n  participant Client as \"MCP Client (ADK / 宿主应用)\"\n  participant Server as \"MCP Server (FastMCP / 社区服务)\"\n  participant Ext as \"第三方服务 / DB / API\"\n  Client->>Server: \"1. Discovery: 查询可用 Tools / Resources / Prompts 清单\"\n  Server-->>Client: \"返回能力 Manifest (含 Schema 与描述)\"\n  LLM->>Client: \"2. Request Formulation: 决策调用工具与参数 (如 send_email)\"\n  Client->>Server: \"3. Client Communication: 通过 STDIO 或 HTTP/SSE 发送标准请求\"\n  Server->>Ext: \"4. Server Execution: 鉴权、参数校验并调用底层系统\"\n  Ext-->>Server: \"返回执行结果\"\n  Server-->>Client: \"5. Response: 返回标准化结果或结构化错误\"\n  Client-->>LLM: \"更新上下文，驱动下一步规划与执行\""
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（对比 · 架构 · ADK · FastMCP · 速览）",
+      "payload": {
+        "items": [
+          {
+            "title": "10.1 MCP vs 工具函数调用（Function Calling）五大核心差异",
+            "summary": "两者都能让 LLM 调用外部能力，但抽象层级截然不同：Function Calling 适合固定少量工具的简单应用，而 MCP 采用联合（Federated）模型，把遗留系统包装为可组合、可跨模型复用的生态资产。",
+            "table": {
+              "headers": ["对比维度", "工具函数调用（Tool Function Calling）", "模型上下文协议（MCP）"],
+              "rows": [
+                ["标准化程度", "专有且厂商绑定，不同 LLM 提供商格式各异", "开放标准化协议，促进不同 LLM 与工具跨生态互操作"],
+                ["作用范围", "LLM 直接请求执行特定预定义函数的点状机制", "涵盖发现、资源、提示模板与工具通信的完整框架"],
+                ["系统架构", "LLM 与宿主应用工具逻辑之间的一对一紧耦合", "Client-Server 架构，任意客户端连接多个独立 MCP Server"],
+                ["能力发现", "需在特定对话上下文中预先硬编码告知可用工具", "支持动态即时发现（Client 实时向 Server 查询 Manifest）"],
+                ["可重用性", "集成代码通常与应用和特定模型紧耦合，难复用", "一次开发独立 MCP Server，可被任意兼容应用即插即用"]
+              ]
+            },
+            "tip": "反套壳警告（Agentic Interface 原则）：MCP 只是接口契约，不能把烂 API 变成好工具。若工单 API 只能逐条拉全量详情，应先为底层补齐过滤/排序等确定性能力；若文档库只返回二进制 PDF，应先转成 Markdown 等智能体可读文本再通过 MCP 暴露。"
+          },
+          {
+            "title": "10.2 核心原语、工程考量与九大应用场景",
+            "summary": "生产级 MCP 架构不仅要选对传输层，还必须统筹安全鉴权、结构化错误处理与部署拓扑，从而支撑从数据库到生成式媒体的九大落地场景。",
+            "points": [
+              "三原语边界：Resource = 静态只读数据（文件/数据库记录）；Tool = 可执行动作函数（发邮件/调 API）；Prompt = 指导 LLM 高效使用资源或工具的结构化模板",
+              "五大架构考量：Security（客户端鉴权与细粒度操作授权）、Error Handling（将工具失败/服务不可用标准化回传 LLM 以便重试或降级）、Local vs Remote（本地 STDIO 快且保敏感数据；远程 HTTP/SSE 跨团队共享扩展）、On-demand vs Batch（支持实时交互与离线批处理）",
+              "九大核心应用场景：数据库集成（MCP Toolbox for Databases 查询 BigQuery）、生成媒体编排（Google Imagen/Veo/Chirp 3 HD/Lyria）、外部 API 交互（CRM/行情/天气）、基于推理的精准信息提取、自定义专有工具封装（FastMCP）、标准化 LLM-应用通信层、跨服务复杂工作流编排、IoT 物联网设备控制、金融服务与合规报告自动化"
+            ]
+          },
+          {
+            "title": "10.3 实战代码（一）：Google ADK 通过 MCPToolset 接入本地 STDIO 服务",
+            "summary": "原书演示如何在 ADK `LlmAgent` 中用 `MCPToolset` 搭配 `StdioServerParameters` 启动社区 Node.js 文件系统 MCP Server（`npx -y @modelcontextprotocol/server-filesystem`），并同样支持 `python3` 与 `uvx` 隔离环境启动。",
+            "code": "import os\nfrom google.adk.agents import LlmAgent\nfrom google.adk.tools.mcp_tool.mcp_toolset import MCPToolset, StdioServerParameters\n\n# 必须传入绝对路径作为文件系统 MCP 服务器的根目录\nTARGET_FOLDER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), \"mcp_managed_files\")\nos.makedirs(TARGET_FOLDER_PATH, exist_ok=True)\n\nroot_agent = LlmAgent(\n    model=\"gemini-2.0-flash\",\n    name=\"filesystem_assistant_agent\",\n    instruction=f\"Help the user manage files in: {TARGET_FOLDER_PATH}\",\n    tools=[\n        MCPToolset(\n            connection_params=StdioServerParameters(\n                command=\"npx\",  # 同样可换为 \"python3\" 或 \"uvx\"（如 mcp-google-sheets@latest）\n                args=[\"-y\", \"@modelcontextprotocol/server-filesystem\", TARGET_FOLDER_PATH],\n            ),\n            # 可选最小权限裁剪：例如仅开放只读工具\n            # tool_filter=[\"list_directory\", \"read_file\"],\n        )\n    ],\n)",
+            "points": [
+              "ADK 发现约定：必须在 `agent.py` 同级目录放置 `__init__.py`（内容为 `from . import agent`），然后在父目录运行 `adk web` 即可在浏览器选择该智能体交互调试",
+              "多语言启动器：`npx` 免全局安装运行 Node.js 社区 MCP 包；`uvx` 利用 `uv` 在临时隔离 Python 环境中运行 Python MCP 包；也可直接用 `python3` 运行本地脚本并注入 `env` 凭据"
+            ]
+          },
+          {
+            "title": "10.4 实战代码（二）：FastMCP 快速搭建 HTTP 服务端 + ADK 远程消费",
+            "summary": "FastMCP 通过简单的 `@mcp_server.tool` 装饰器，自动解析 Python 函数签名、类型提示与 Docstring 生成标准接口 Schema，并支持服务器组合（Composition）与代理（Proxying）；ADK 客户端只需配置 `HttpServerParameters` 与 `tool_filter` 即可远程调用。",
+            "code": "# --- 1. fastmcp_server.py：用 FastMCP 暴露 HTTP MCP 服务 ---\nfrom fastmcp import FastMCP\n\nmcp_server = FastMCP()\n\n@mcp_server.tool\ndef greet(name: str) -> str:\n    \"\"\"Generates a personalized greeting for the given name.\"\"\"\n    return f\"Hello, {name}! Nice to meet you.\"\n\nif __name__ == \"__main__\":\n    mcp_server.run(transport=\"http\", host=\"127.0.0.1\", port=8000)\n\n# --- 2. fastmcp_client_agent/agent.py：ADK 智能体作为 MCP Client 消费 ---\nfrom google.adk.agents import LlmAgent\nfrom google.adk.tools.mcp_tool.mcp_toolset import MCPToolset, HttpServerParameters\n\nroot_agent = LlmAgent(\n    model=\"gemini-2.0-flash\",\n    name=\"fastmcp_greeter_agent\",\n    instruction='You are a friendly assistant. Use the \"greet\" tool.',\n    tools=[\n        MCPToolset(\n            connection_params=HttpServerParameters(url=\"http://localhost:8000\"),\n            tool_filter=[\"greet\"],  # 显式限定仅暴露 greet 工具\n        )\n    ],\n)"
+          },
+          {
+            "title": "10.5 At a Glance 架构法则、工程坑与原书参考文献",
+            "summary": "总结 MCP 模式的选型准则、常见工程陷阱及原书官方参考文档。",
+            "points": [
+              "What（问题背景）：LLM 要成为实用智能体必须访问实时数据与外部软件，但缺乏统一协议会导致每接入一个工具就写一套不可复用的胶水代码，严重阻碍扩展",
+              "Why（解决方案）：MCP 以开放 Client-Server 协议统一资源、提示与工具的暴露与动态发现，打造可互操作、可组合的插件化智能体生态",
+              "Rule of Thumb（实践建议）：构建复杂、可扩展或企业级系统，需要跨多模型复用工具或运行时动态发现新能力时必选 MCP；若只是少数几个固定内部函数，直接用 Tool Function Calling 即可",
+              "常见工程坑：直接包装缺乏过滤/分页的遗留 API 导致上下文爆炸；省略 `tool_filter` 把高危写删工具全量暴露给智能体；本地文件系统服务器传相对路径而非绝对路径导致启动失败"
+            ],
+            "links": [
+              {
+                "label": "Google ADK MCP 官方文档",
+                "url": "https://google.github.io/adk-docs/mcp/",
+                "note": "ADK 接入外部 MCP Server 与暴露 ADK 工具的完整指南"
+              },
+              {
+                "label": "FastMCP GitHub 仓库与文档",
+                "url": "https://github.com/jlowin/fastmcp",
+                "note": "Python 高级 MCP 服务器开发框架（支持组合、代理与自动 Schema）"
+              },
+              {
+                "label": "MCP Servers for Google Cloud Genmedia",
+                "url": "https://google.github.io/adk-docs/mcp/#mcp-servers-for-google-cloud-genmedia",
+                "note": "集成 Imagen、Veo、Chirp 3 HD、Lyria 的生成媒体 MCP 工具"
+              },
+              {
+                "label": "MCP Toolbox for Databases 文档",
+                "url": "https://google.github.io/adk-docs/mcp/databases/",
+                "note": "面向 BigQuery 等企业数据库的 MCP 工具箱文档"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "原书特别提醒：把现有遗留工单 API 或返回原始 PDF 的文档 API 直接套壳包装成 MCP Server 会有什么严重工程隐患？",
+            "options": [
+              "A. MCP 协议不允许传输超过 1KB 的数据",
+              "B. MCP 只是接口契约，不会自动补齐底层 API 缺失的确定性过滤/排序能力，也不保证返回格式（如二进制 PDF）对智能体可读，易导致慢且不准确",
+              "C. 套壳后会导致 FastMCP 无法生成 HTTP 端口",
+              "D. 遗留 API 套壳后会自动变成强化学习模型"
+            ],
+            "answer_index": 1,
+            "explanation": "非确定性的智能体需要强大的确定性底层支持（如过滤/排序）以及智能体友好的数据格式（如 Markdown 而非未解析的 PDF）。"
+          },
+          {
+            "id": "q2",
+            "question": "关于 MCP 的传输机制选型，以下哪项符合原书描述？",
+            "options": [
+              "A. 本地交互使用基于 STDIO 的 JSON-RPC，远程连接使用 Streamable HTTP 或 SSE",
+              "B. 本地交互必须使用 SMTP 邮件协议，远程连接只能用 FTP",
+              "C. MCP 仅支持本机进程间通信，不支持任何远程网络调用",
+              "D. MCP 强制要求所有客户端和服务器必须使用同一种编程语言编写"
+            ],
+            "answer_index": 0,
+            "explanation": "MCP 本地采用 JSON-RPC over STDIO 实现高效安全的进程间通信，远程采用 Web 友好的 Streamable HTTP 与 SSE 实现持久通信。"
+          },
+          {
+            "id": "q3",
+            "question": "在 Google ADK 中使用 `MCPToolset` 连接一个提供读写删全套操作的文件系统 MCP Server 时，如何按最小权限原则仅允许智能体执行只读操作？",
+            "options": [
+              "A. 只能修改社区 MCP Server 的 Node.js 源码并重新发布 npm 包",
+              "B. 在 `MCPToolset` 中配置 `tool_filter=['list_directory', 'read_file']` 过滤暴露给智能体的工具列表",
+              "C. 删除 `__init__.py` 文件",
+              "D. 把 `model` 参数留空"
+            ],
+            "answer_index": 1,
+            "explanation": "ADK 的 `MCPToolset` 原生支持 `tool_filter` 参数，可在客户端侧精准裁剪只暴露允许的工具子集。"
+          },
+          {
+            "id": "q4",
+            "question": "在什么时候应该优先选用 MCP，而不是直接使用简单的 Tool Function Calling？",
+            "options": [
+              "A. 仅需调用 1 个固定的本地加法函数时",
+              "B. 构建复杂、可扩展或企业级系统，需要跨不同 LLM 复用外部工具、并希望智能体无需重新部署即可动态发现新能力时",
+              "C. 应用完全不需要访问任何外部工具或数据时",
+              "D. 希望工具代码与单一 LLM 厂商的专有格式深度绑定时"
+            ],
+            "answer_index": 1,
+            "explanation": "简单固定函数用 Function Calling 更直接；需要开放标准、跨模型互操作、独立服务复用与动态发现时，MCP 是最佳架构选择。"
+          }
+        ]
+      }
+    }
+  ]
+}

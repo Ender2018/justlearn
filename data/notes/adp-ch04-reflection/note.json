@@ -1,0 +1,173 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch04-reflection",
+  "title": "第 4 章：反思（Reflection）",
+  "tl_dr": "反思模式通过引入“执行 → 评估/评审 → 优化 → 迭代”的闭环反馈机制，赋予智能体元认知与自我纠错能力；采用生产者-评审者（Producer-Critic）角色分离可消除自查认知偏差，配合目标监控与对话记忆实现累积式质量跃升，但需权衡额外延迟、Token 成本与上下文膨胀风险。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%204_%20Reflection",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["Agentic Design Patterns", "Reflection", "Producer-Critic", "Self-Correction", "LangChain", "Google ADK"],
+  "reading_minutes": 10,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 1 · 核心编排模式（Ch 01 - 07）",
+  "order": 4,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "智能体的首版输出往往并非最优：反思模式用反馈循环把“一次性生成”升级为“生成-评审-修订”的迭代打磨，尤其在引入独立 Critic 角色时能显著提升客观性与指令遵循度。",
+        "takeaways": [
+          "四阶段闭环：执行（Execution）→ 评估/评审（Evaluation/Critique）→ 反思/优化（Reflection/Refinement）→ 迭代（Iteration，直到触发停止条件如 `CODE_IS_PERFECT` 或达到最大轮次）",
+          "Producer-Critic（生成器-评审者）分离关注点：由独立 Agent 或独立 System Prompt（如“高级软件工程师 / 严谨事实核查员”）专职挑错，打破模型评审自身输出时的“认知偏差”",
+          "与记忆（Ch 8）及目标监控（Ch 11）深度协同：目标提供评估基准，监控跟踪偏差，反思充当纠正引擎；而对话记忆让反思从“单次孤立纠错”升级为“跨轮次累积学习”，避免重蹈覆辙",
+          "显性代价与选型边界：每轮迭代都意味着新的 LLM 调用、延迟翻倍、上下文历史持续膨胀与 API 限流风险——仅在质量/准确性高于速度/成本的场景启用"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Producer-Critic 反思闭环架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Reflection（生成器-评审者）双角色反馈循环与停止条件控制流",
+        "code": "flowchart TD\n  Task[\"原始任务需求<br/>(Task Prompt + 约束标准)\"] --> Prod[\"Producer / Generator<br/>生成初稿或按评审修订\"]\n  Prod -->|\"写入 draft_text / 历史消息\"| Critic[\"Critic / Reviewer<br/>(独立人设: 资深工程师 / 事实核查员)\"]\n  Critic --> Check{\"达标或达到上限?<br/>(CODE_IS_PERFECT / ACCURATE / max_iterations)\"}\n  Check -->|\"未达标: 返回结构化评审意见\"| Mem[\"累积对话记忆 / 状态<br/>(保留原任务 + 历史草稿 + 评审意见)\"]\n  Mem --> Prod\n  Check -->|\"通过或达到最大轮次\"| Final[\"输出最终精炼结果\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（原理 · 用例 · LangChain · ADK）",
+      "payload": {
+        "items": [
+          {
+            "title": "1. 模式原理：自我反思 vs Producer-Critic，及与目标/记忆的协同",
+            "summary": "不同于顺序链的单向传递和路由的分支跳转，反思引入了**反馈循环**，赋予智能体元认知（Meta-cognition）层。原书对比了单智能体自我反思与双角色 Producer-Critic 架构，并强调了其与记忆及目标监控的协同效应：",
+            "table": {
+              "headers": ["对比维度", "单智能体自我反思（Self-Reflection）", "双角色模型（Producer-Critic / Reviewer）"],
+              "rows": [
+                ["角色设计", "同一 Agent 既生成又自查", "Producer 专注产出；Critic 赋予独立人设（如资深工程师、事实核查员）专注挑错"],
+                ["客观性与偏差", "易受自身前文推理惯性影响，产生认知偏差", "关注点分离，Critic 以全新视角按标准审查，反馈更客观、结构化"],
+                ["典型实现方式", "在单轮或多轮对话中追加“请检查上述回答”", "LangChain 独立 `reflector_prompt`；Google ADK 独立 `DraftWriter` + `FactChecker`"]
+              ]
+            },
+            "points": [
+              "与目标设定和监控（Ch 11）协同：目标定义最终基准，监控追踪执行进度，反思作为纠正引擎分析偏差并动态调整策略",
+              "与对话记忆（Ch 8）协同：无记忆时每次反思都是孤立事件；有记忆后智能体能结合用户反馈与历次评审意见累积进化，避免反复犯同一错误"
+            ]
+          },
+          {
+            "title": "2. 原书六大高价值应用场景",
+            "summary": "反思模式专门面向对准确性、逻辑严密性或复杂约束遵循度要求极高的任务：",
+            "points": [
+              "1. 创意写作与内容生成：生成博客/营销文案初稿 → 评审流畅性、语气与清晰度 → 循环重写直至达标",
+              "2. 代码生成与调试：编写初始函数 → 结合单元测试或静态分析识别 Bug 与性能缺陷 → 定向修复优化",
+              "3. 复杂问题求解（如逻辑谜题）：提出推理步骤 → 评估是否逼近解或引入矛盾 → 发现矛盾立即回溯换路",
+              "4. 长文档摘要与信息综合：生成初版摘要 → 对照原文核心要点核对遗漏与事实误差 → 修订补全",
+              "5. 规划与策略制定：生成行动计划 → 模拟执行或对照约束检验可行性 → 修订不切实际的步骤",
+              "6. 对话智能体质量保障：客服机器人结合历史轮次复核上条回复，确保连贯性并纠正潜在误解"
+            ]
+          },
+          {
+            "title": "3. LangChain 实战：带停止条件的迭代代码反思循环",
+            "summary": "完整的多轮迭代反思需要状态管理与循环控制（生产中推荐 LangGraph，单步反思可用 LCEL）。下方示例使用 `gpt-4o`（`temperature=0.1`）循环生成并优化 `calculate_factorial` 函数，通过独立 `reflector_prompt` 评审并检测 `CODE_IS_PERFECT` 提前终止。",
+            "code": "from langchain_openai import ChatOpenAI\nfrom langchain_core.messages import SystemMessage, HumanMessage\n\nllm = ChatOpenAI(model=\"gpt-4o\", temperature=0.1)\n\ndef run_reflection_loop(task_prompt: str, max_iterations: int = 3):\n    current_code = \"\"\n    message_history = [HumanMessage(content=task_prompt)]\n\n    for i in range(max_iterations):\n        # Stage 1: 首轮生成，后续轮次结合历史评审意见优化\n        if i > 0:\n            message_history.append(HumanMessage(content=\"Please refine the code using the critiques provided.\"))\n        response = llm.invoke(message_history)\n        current_code = response.content\n        message_history.append(response)\n\n        # Stage 2: 独立 Critic 角色（资深 Python 工程师）严格评审\n        reflector_prompt = [\n            SystemMessage(content=(\n                \"You are a senior Python engineer. Critically review the code against task requirements \"\n                \"(bugs, style, edge cases). If perfect, reply ONLY 'CODE_IS_PERFECT'; \"\n                \"otherwise return a bulleted list of critiques.\"\n            )),\n            HumanMessage(content=f\"Original Task:\\n{task_prompt}\\n\\nCode to Review:\\n{current_code}\")\n        ]\n        critique = llm.invoke(reflector_prompt).content\n\n        # Stage 3: 停止条件判断\n        if \"CODE_IS_PERFECT\" in critique:\n            break\n        message_history.append(HumanMessage(content=f\"Critique of the previous code:\\n{critique}\"))\n    return current_code"
+          },
+          {
+            "title": "4. Google ADK 实战：`SequentialAgent` 编排生成器与事实核查员",
+            "summary": "Google ADK 通过 `output_key` 在会话状态中解耦生产者与评审者：`DraftWriter` 生成内容写入 `draft_text`，`FactChecker` 读取并输出结构化字典 `{\"status\": \"ACCURATE\"|\"INACCURATE\", \"reasoning\": ...}` 写入 `review_output`。若需多轮自动循环，可替换为 ADK 原生 `LoopAgent`。",
+            "code": "from google.adk.agents import SequentialAgent, LlmAgent\n\n# 1. Producer：生成初稿并存入 state['draft_text']\ngenerator = LlmAgent(\n    name=\"DraftWriter\",\n    description=\"Generates initial draft content on a given subject.\",\n    instruction=\"Write a short, informative paragraph about the user's subject.\",\n    output_key=\"draft_text\"\n)\n\n# 2. Critic：读取 draft_text 做事实核查，输出结构化评审字典\nreviewer = LlmAgent(\n    name=\"FactChecker\",\n    description=\"Reviews a given text for factual accuracy and provides a structured critique.\",\n    instruction=\"\"\"You are a meticulous fact-checker.\n    1. Read the text in state key 'draft_text'.\n    2. Verify factual accuracy of all claims.\n    3. Output a dictionary with keys:\n       - \"status\": \"ACCURATE\" or \"INACCURATE\"\n       - \"reasoning\": clear explanation citing specific issues if any.\"\"\",\n    output_key=\"review_output\"\n)\n\n# 3. 顺序编排（多轮迭代可改用 ADK LoopAgent）\nreview_pipeline = SequentialAgent(\n    name=\"WriteAndReview_Pipeline\",\n    sub_agents=[generator, reviewer]\n)"
+          },
+          {
+            "title": "5. 速览（At a Glance）、工程权衡与原书参考文献",
+            "summary": "What：智能体初版输出常有遗漏、偏差或未满足复杂约束，且普通工作流缺乏自检机制；Why：通过生成-评审-修订的反馈闭环（尤其是独立的 Producer-Critic 架构）逐步打磨输出质量；Rule of Thumb：当结果的质量、准确性和细节远比速度与成本重要（如长文写作、代码调试、复杂规划）时启用反思，并优先拆分独立 Critic。",
+            "points": [
+              "权衡 1（延迟与成本）：每次反思迭代至少增加 2 次 LLM 调用（Critique + Refine），不适合强实时/低延迟交互场景",
+              "权衡 2（内存与上下文膨胀）：每轮都会把旧代码、评审意见和新版本追加进 `message_history`，容易触碰上下文窗口上限或触发 API 限流，务必设置严格的 `max_iterations` 上限（如 2–3 轮）",
+              "结构化评审优于开放吐槽：像 ADK 示例一样要求 Critic 输出 `status` + `reasoning` 字典（或明确终止令牌 `CODE_IS_PERFECT`），方便程序精确控制循环退出"
+            ],
+            "links": [
+              {
+                "label": "Training Language Models to Self-Correct via Reinforcement Learning (ArXiv 2409.12917)",
+                "url": "https://arxiv.org/abs/2409.12917",
+                "note": "通过强化学习训练大语言模型自我纠错的前沿论文"
+              },
+              {
+                "label": "LangChain Expression Language (LCEL) Documentation",
+                "url": "https://python.langchain.com/docs/introduction/",
+                "note": "LangChain 单步反思与组件组合文档"
+              },
+              {
+                "label": "LangGraph Documentation",
+                "url": "https://www.langchain.com/langgraph",
+                "note": "构建有状态、带条件循环的完整迭代反思图框架"
+              },
+              {
+                "label": "Google Agent Developer Kit (ADK) Multi-Agent Systems",
+                "url": "https://google.github.io/adk-docs/agents/multi-agents/",
+                "note": "ADK SequentialAgent 与 LoopAgent 编排官方文档"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在反思模式中，为什么原书强烈推荐将流程拆分为 Producer（生产者）和 Critic（评审者）两个独立角色，而不是仅靠单个智能体自我反思？",
+            "options": [
+              "A. 关注点分离可避免智能体评审自身作品时的“认知偏差”，让 Critic 以全新视角和专门人设（如事实核查员、资深工程师）产出更客观、结构化的改进意见",
+              "B. 因为两个角色能把 LLM 调用成本减半",
+              "C. 因为单个模型在语法上无法检查自己生成的文本"
+            ],
+            "answer_index": 0,
+            "explanation": "分离生成与评审两个逻辑角色能打破模型延续自身错误思路的惯性，是反思模式最有效的架构实践之一。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么原书指出“对话记忆（Memory）”会显著增强反思模式的效果？",
+            "options": [
+              "A. 没有记忆时每次反思都是孤立事件；有了记忆后，智能体可以对照历史交互、用户反馈与历次评审意见做累积式优化，避免反复犯相同错误",
+              "B. 对话记忆可以自动压缩所有 Token 使成本归零",
+              "C. 对话记忆能替代 Critic 的评审标准"
+            ],
+            "answer_index": 0,
+            "explanation": "记忆为评估阶段提供演进背景，让每轮反思都能建立在先前教训之上，形成累积改进。"
+          },
+          {
+            "id": "q3",
+            "question": "在 Google ADK 的反思示例中，`SequentialAgent` 只执行了一轮生成与审查；如果需要支持多轮自动循环修订，原书提示可以换用 ADK 的哪个原语？",
+            "options": [
+              "A. `LoopAgent`",
+              "B. `ParallelAgent`",
+              "C. `VSearchAgent`"
+            ],
+            "answer_index": 0,
+            "explanation": "原书在 ADK 代码解析末尾明确注明：除 `SequentialAgent` 外，还可使用 ADK 原生的 `LoopAgent` 实现多轮迭代反思。"
+          },
+          {
+            "id": "q4",
+            "question": "以下哪个业务场景**最不适合**直接套用多轮迭代反思模式？",
+            "options": [
+              "A. 要求 500ms 内实时响应的高并发简单意图分类或客服快捷回复",
+              "B. 复杂 Python 算法代码生成与边界 Bug 调试",
+              "C. 深度长篇行业报告撰写与事实准确性核查"
+            ],
+            "answer_index": 0,
+            "explanation": "反思模式会带来显著的额外延迟、Token 成本与上下文历史膨胀，适用于质量优先于速度的任务，而非强实时低延迟场景。"
+          }
+        ]
+      }
+    }
+  ]
+}

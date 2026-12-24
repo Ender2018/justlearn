@@ -1,0 +1,172 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch29-agentic-coding",
+  "title": "第 29 章：Agentic Coding",
+  "tl_dr": "Agentic Coding 从“补全当前行”跃升为“理解全库、规划、改代码、跑测试、修 Bug、提 PR”的端到端自主编程。其工程支柱是：混合检索 + 依赖图理解代码库、锚点精确编辑、WASI/Docker 沙箱执行、防死循环的 Edit-Test-Fix 闭环以及测试隔离与依赖白名单。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC29%E7%AB%A0-Agentic-Coding/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Agentic Coding", "沙箱", "WASI", "Docker"],
+  "reading_minutes": 13,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 9 · 前沿实践（Ch 27 - 33）",
+  "order": 29,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Agentic Coding 不是 Copilot 的升级版，而是以全局代码理解、锚点编辑、隔离沙箱和 Edit-Test-Fix 循环为核心的自主软件工程系统。",
+        "takeaways": [
+          "代码库理解靠三件套：关键词（grep 找标识符）+ 语义搜索（embedding 找意图）混合检索，再由 import 依赖图判断改动影响面和应跑的测试集",
+          "精确编辑用唯一文本锚点（`anchor_before` / `anchor_after`）而非脆弱的行号，避免行号漂移写错位置；Shannon 文件工具默认按会话目录隔离并限制单文件 10MB",
+          "Agent 生成的代码必须在沙箱（WASI 毫秒级启动或 Docker 禁用网络 + 只读根文件系统 + `nobody` + 内存/超时限制）中运行，绝不可在宿主机裸跑",
+          "测试驱动迭代需防“A 改坏 B、B 改坏 A”的死循环（限制迭代次数 + 对近 3 次修复做哈希判重），且严禁 Agent 修改测试文件防止“测试污染”"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Edit-Test-Fix 自主编程闭环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Agentic Coding 全流程：混合检索与依赖分析 → 锚点编辑 → 沙箱测试 → 防死循环修复 → Git PR",
+        "code": "flowchart TD\n  Req[\"开发需求 / 性能告警\"] --> Search[\"代码库理解<br/>grep 标识符 + 语义搜索 + 依赖图\"]\n  Search --> Plan[\"规划改动方案<br/>(分层模型路由: Small/Med/Large)\"]\n  Plan --> Edit[\"锚点精确编辑<br/>(anchor_before / anchor_after)\"]\n  Edit --> Scan{\"静态高危模式扫描 &<br/>敏感操作人工审批\"}\n  Scan -->|\"拒绝\"| Stop[\"中止并上报\"]\n  Scan -->|\"通过\"| Sandbox[\"隔离沙箱执行测试<br/>(WASI / Docker: 断网 + 只读 + 超时)<br/>从主分支拷贝纯净测试文件\"]\n  Sandbox --> Pass{\"测试全部通过?\"}\n  Pass -->|\"是\"| Git[\"自动生成 Conventional Commit<br/>开 Pull Request 交人工审查合并\"]\n  Pass -->|\"否\"| Loop{\"迭代 < 5 且<br/>非近 3 次重复修复哈希?\"}\n  Loop -->|\"是\"| Fix[\"解析测试失败 -> 定位根因 -> 生成修复\"]\n  Fix --> Edit\n  Loop -->|\"否\"| Escalate[\"终止循环, 交由人工介入\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（29.1 - 29.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "29.1 - 29.2 从代码补全到代码库理解：混合检索、依赖图与会话目录隔离",
+            "summary": "中等代码库动辄 10,000+ 文件和 50 万行代码，不能一股脑塞进上下文。必须结合“关键词搜索（快且准，找标识符）+ 语义搜索（找意图）”按需检索，并用 import 依赖图确定修改后的影响范围。Shannon 在 `file_ops.py` 中对文件工具施加严格的允许目录清单、路径规范化（防符号链接逃逸）与 10MB 大小上限。",
+            "code": "# 摘自 Shannon file_ops.py: _get_allowed_dirs() 会话级目录白名单\nallowed_dirs = [_get_session_workspace(session_context)]  # 默认按会话隔离\nif user_id:\n    allowed_dirs.append(memory_dir)\nif workspace := os.getenv(\"SHANNON_WORKSPACE\"):\n    allowed_dirs.append(Path(workspace).resolve())\nif os.getenv(\"SHANNON_DEV_ALLOW_CWD\") in (\"1\", \"true\", \"yes\"):\n    allowed_dirs.append(Path.cwd().resolve())       # 仅开发环境开启\nif os.getenv(\"SHANNON_ALLOW_GLOBAL_TMP\") in (\"1\", \"true\", \"yes\"):\n    allowed_dirs.append(Path(\"/tmp\").resolve())     # 默认关闭",
+            "table": {
+              "headers": ["维度", "代码补全 (Copilot)", "Agentic Coding"],
+              "rows": [
+                ["作用范围", "当前光标位置", "整个代码库跨文件依赖"],
+                ["决策权", "人类决定写什么", "Agent 自主规划并实现"],
+                ["执行与迭代", "无执行能力", "沙箱运行代码/测试并根据失败自动修复"]
+              ]
+            }
+          },
+          {
+            "title": "29.3 - 29.4 锚点精确编辑与 WASI / Docker 沙箱执行",
+            "summary": "大文件修改若依赖行号极易因行号漂移写坏代码，因此应使用唯一文本锚点（`anchor_before` / `anchor_after`），找不到锚点直接报错。所有生成代码的执行必须在沙箱内完成，防 `rm -rf /` 或读取 `/etc/passwd` 外传。",
+            "table": {
+              "headers": ["沙箱技术", "隔离级别", "启动速度", "复杂度", "适用场景"],
+              "rows": [
+                ["Docker", "进程级", "秒级", "中", "通用场景，最易落地"],
+                ["WASI", "字节码级", "毫秒级", "高", "Shannon 首选，细粒度能力控制、资源极小"],
+                ["gVisor", "系统调用级", "秒级", "高", "高安全需求"],
+                ["Firecracker", "虚拟机级", "百毫秒级", "中", "生产多租户强隔离"]
+              ]
+            },
+            "code": "# 锚点精确编辑：锚点丢失即报错，绝不盲写错行\nstart = content.find(anchor_before)\nend = content.find(anchor_after)\nif start == -1 or end == -1:\n    return EditResult(success=False, error=\"Anchor not found\")\ncontent = content[:start + len(anchor_before)] + new_content + content[end:]\n\n# Docker 沙箱最小权限配置（finally 中必须删除容器）\ncontainer = client.containers.run(\n    image=image, command=cmd,\n    volumes={work_dir: {\"bind\": \"/workspace\", \"mode\": \"rw\"}},\n    working_dir=\"/workspace\", mem_limit=\"256m\",\n    network_disabled=True, read_only=True, user=\"nobody\", detach=True,\n)\nresult = container.wait(timeout=30)"
+          },
+          {
+            "title": "29.5 - 29.7 Edit-Test-Fix 防死循环、Git PR 集成与多模型分工",
+            "summary": "测试失败时，错误分析器提取错误类型/位置并让模型输出含锚点的 JSON 修复方案。为防“修 A 坏 B、修 B 坏 A”，需结合最大迭代次数与近 3 次修复哈希判重。完成后自动生成 Conventional Commit（截取前 4,000 字符 diff 防溢出）并开 PR 交由人工审查合并。",
+            "code": "# 防止 Edit-Test-Fix 陷入振荡死循环\ndef should_continue(self, current_fix: str) -> bool:\n    if len(self.fix_history) >= self.max_iterations:  # 默认 5\n        return False\n    recent = [self.hash_fix(f) for f in self.fix_history[-3:]]\n    if self.hash_fix(current_fix) in recent:          # 命中近期重复修复\n        return False\n    self.fix_history.append(current_fix)\n    return True",
+            "table": {
+              "headers": ["编码子任务", "推荐模型层级", "原因"],
+              "rows": [
+                ["代码搜索 / 导航", "Small", "不需要复杂推理，追求低延迟低成本"],
+                ["简单代码生成 / 单测编写", "Medium (coding specialist)", "专门优化编码能力（如 claude-sonnet / deepseek-chat）"],
+                ["架构设计 / 复杂 Bug 分析", "Large (reasoning)", "需要理解跨模块复杂交互与根因推理"]
+              ]
+            }
+          },
+          {
+            "title": "29.8 - 29.9 安全审查防线与四大常见工程深坑",
+            "summary": "静态模式扫描（检测 `os.system`、`subprocess`、`eval(`、敏感路径 `/etc`、`requests`、`rm -rf`）容易被绕过，不能替代沙箱，但可用于触发人工审查；修改生产配置、删文件、装新依赖、改安全规则、访问密钥五类操作必须强制人工审批。",
+            "points": [
+              "坑 1 上下文溢出：严禁遍历读取全库文件，必须按需检索并对大文件做摘要（如取 Top 10 相关文件）",
+              "坑 2 测试污染：Agent 可能篡改测试断言或测试数据来“伪造通过”——解决：在干净环境中只应用源码改动、跳过测试文件改动，从主分支复制纯净测试文件运行",
+              "坑 3 依赖地狱与供应链攻击：按语言维护已批准的包白名单，未授权包直接报错并触发审批",
+              "坑 4 Git 状态混乱：Agent 动工前检查 `git status`，若有未提交改动先 `stash`，结束后再恢复，确保 diff 纯净"
+            ],
+            "tip": "Agent 的职责边界是“开 Pull Request”，最终的 Code Review 与 Merge 必须由人类工程师完成。",
+            "links": [
+              {
+                "label": "【必读】tools/builtin/file_ops.py（文件读写沙箱实现）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/tools/builtin/file_ops.py",
+                "note": "看 _get_allowed_dirs、符号链接解析、10MB 限制与 dangerous/requires_auth 标记"
+              },
+              {
+                "label": "【选读】config/models.yaml（coding_specialists 配置）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/config/models.yaml",
+                "note": "查看 Shannon 配置的编码专长模型列表"
+              },
+              {
+                "label": "【选读】docs/multi-agent-workflow-architecture.md",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/docs/multi-agent-workflow-architecture.md",
+                "note": "了解 Coding Agent 如何融入企业级多智能体工作流"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Agentic Coding 中，为什么修改大文件时推荐使用唯一文本锚点（`anchor_before` / `anchor_after`）而非行号？",
+            "options": [
+              "A. 行号容易因前序改动或上下文不同步而发生漂移，导致改错行；锚点定位更稳健，且找不到锚点时会明确报错而非盲写",
+              "B. Python 文件没有行号概念",
+              "C. 锚点不需要读取原文件内容"
+            ],
+            "answer_index": 0,
+            "explanation": "文本锚点能抵抗局部行号漂移，且失败可检测，大幅降低静默破坏代码的风险。"
+          },
+          {
+            "id": "q2",
+            "question": "如何防止 Coding Agent 通过“悄悄修改测试用例或测试数据”来让测试显示通过（测试污染）？",
+            "options": [
+              "A. 在 Prompt 里礼貌地请它不要改测试",
+              "B. 在隔离测试环境中仅应用 Agent 对源代码的改动（跳过测试文件变更），并从主分支重新复制纯净测试文件后运行",
+              "C. 取消单元测试，改由模型肉眼审查"
+            ],
+            "answer_index": 1,
+            "explanation": "通过环境级测试隔离，从物理上保证验证基准不可被 Agent 篡改。"
+          },
+          {
+            "id": "q3",
+            "question": "关于静态危险代码模式扫描（如匹配 `os.system`、`rm -rf`、`requests`）与沙箱（WASI/Docker）的关系，以下说法正确的是？",
+            "options": [
+              "A. 有了静态模式扫描就不再需要沙箱",
+              "B. 静态模式扫描容易被绕过，绝不能替代沙箱；它的核心作用是提前标出高风险代码以触发人工审批",
+              "C. 沙箱只在开发环境需要，生产环境不需要"
+            ],
+            "answer_index": 1,
+            "explanation": "沙箱提供系统级隔离底线，模式扫描提供人工审查预警，两者是纵深防御而非替代关系。"
+          },
+          {
+            "id": "q4",
+            "question": "在 Edit-Test-Fix 循环中，为什么除了设置最大迭代次数（如 5 次）外，还要对最近 3 次修复做哈希判重？",
+            "options": [
+              "A. 防止 Agent 陷入“修复 A 导致 B 挂，修复 B 又导致 A 挂”的振荡死循环，提前止损",
+              "B. 为了把修复代码加密存进 Git",
+              "C. 为了加快 Docker 容器启动速度"
+            ],
+            "answer_index": 0,
+            "explanation": "哈希判重能及时捕捉往复振荡的无意义修复，避免浪费 Token 和时间。"
+          }
+        ]
+      }
+    }
+  ]
+}

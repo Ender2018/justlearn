@@ -1,0 +1,176 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch12-exception-handling",
+  "title": "第 12 章：异常处理与恢复（Exception Handling and Recovery）",
+  "tl_dr": "异常处理与恢复模式通过“错误检测 → 响应处理（日志/重试/回退/降级/通知）→ 状态恢复（回滚/诊断/自纠/升级）”三层防线，将脆弱的 AI 智能体改造成能在真实故障中稳定运行的高韧性系统。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2012_%20Exception%20Handling%20and%20Recovery",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "容错恢复", "Google ADK", "Reliability"],
+  "reading_minutes": 9,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 2 · 记忆、协议与控制（Ch 08 - 14）",
+  "order": 12,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "真实生产环境永远存在工具报错、服务宕机与格式畸变；异常处理与恢复模式让智能体具备“主动防错 + 优雅降级 + 状态回滚”的工程韧性，而非一错即崩。",
+        "takeaways": [
+          "三阶段完整闭环：错误检测（工具输出校验、API 404/500、超时、乱码监控）→ 错误处理（日志、重试、回退、优雅降级、通知）→ 恢复（状态回滚、根因诊断、自纠/重规划、人工升级）",
+          "可与反思（Reflection）模式联动：捕获异常后由反思过程分析根因、优化 Prompt 或参数后再重新尝试",
+          "Google ADK 实战通过 `SequentialAgent` 串联主处理 Agent、状态驱动的回退 Agent 与兜底响应 Agent，实现分层位置检索容错",
+          "必须区分瞬态故障（可重试）与业务硬错误（如资金不足、休市——禁止盲目重复下单）以及批处理中的局部损坏隔离（跳过坏文件继续执行）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "三阶段容错与 ADK 回退流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "错误检测 → 分级处理策略 → 状态恢复与 ADK SequentialAgent 回退闭环",
+        "code": "flowchart TD\n  Exec[\"主流程 / 工具调用<br/>(如 primary_handler)\"] --> Det[\"阶段 1: 错误检测<br/>(API 404/500 · 超时 · 输出畸形 · 监控告警)\"]\n  Det -->|\"正常\"| Resp[\"汇总返回最终结果<br/>(response_agent)\"]\n  Det -->|\"异常\"| Log[\"阶段 2: 错误处理<br/>(记录日志 + 分类处置)\"]\n  Log --> Kind{\"错误类型?\"}\n  Kind -->|\"瞬态网络/限流\"| Retry[\"有限重试<br/>(可微调参数/结合反思)\"] --> Exec\n  Kind -->|\"主工具不可用\"| Fallback[\"回退方案 / 优雅降级<br/>(fallback_handler 读 state 切换备用工具)\"] --> Resp\n  Kind -->|\"严重/脏状态\"| Rec[\"阶段 3: 恢复机制<br/>(状态回滚 · 根因诊断 · 重规划 · 升级人工)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（三层防线 · 场景 · ADK 代码 · 文献）",
+      "payload": {
+        "items": [
+          {
+            "title": "12.1 异常处理与恢复的三大核心组件",
+            "summary": "原书将智能体容错体系严格划分为错误检测、错误处理与状态恢复三个递进阶段，同时指出可与反思（Reflection）模式结合实现自我诊断与 Prompt 修正。",
+            "table": {
+              "headers": ["阶段", "核心职责", "典型技术手段"],
+              "rows": [
+                ["1. 错误检测（Error Detection）", "第一时间识别异常信号，防止问题悄然扩散", "工具输出合法性校验、HTTP 404/500 错误码捕获、响应超时检测、非连贯/偏离 Schema 输出识别、独立监控 Agent 主动异常监测"],
+                ["2. 错误处理（Error Handling）", "按故障严重度执行结构化响应，保底可用性", "详细日志记录（Logging）、瞬态错误重试（Retries，可微调参数）、替代工具回退（Fallbacks）、部分功能优雅降级（Graceful Degradation）、告警通知（Notification）"],
+                ["3. 恢复（Recovery）", "修复副作用并让系统重回稳定可运行状态", "事务/状态回滚（State Rollback）、根因调查诊断（Diagnosis）、自我纠正与重规划（Self-Correction / Replanning）、严重问题升级人类或高阶系统（Escalation）"]
+              ]
+            }
+          },
+          {
+            "title": "12.2 六大真实行业容错场景",
+            "summary": "不同业务域对异常的容忍度与处理策略截然不同，原书归纳了六个典型生产用例的应对范式。",
+            "table": {
+              "headers": ["应用场景", "典型故障", "推荐容错与恢复动作"],
+              "rows": [
+                ["客户服务聊天机器人", "客户数据库临时宕机", "捕获 API 错误，友好告知临时故障、建议稍后再试或升级人工客服，绝不崩溃"],
+                ["自动金融交易机器人", "资金不足 / 市场已休市", "记录错误日志，禁止重复提交同一无效订单，通知用户或动态调整交易策略"],
+                ["智能家居自动化", "网络波动或灯具设备故障", "检测控制失败 → 尝试重试 → 仍失败则通知用户并建议手动干预"],
+                ["批处理文档 Agent", "批次中混入损坏文件", "跳过损坏文件并记录错误，继续处理其余文件，任务结束时统一汇报跳过清单"],
+                ["网络爬虫 Agent", "遇到验证码、页面改版、404/503", "优雅暂停、切换代理或精准报告失败 URL，而非中断整个采集任务"],
+                ["机器人与智能制造", "机械臂抓取组件未对齐", "通过传感器反馈检测失败 → 重新校准并重试抓取 → 持续失败则告警人工或切换组件"]
+              ]
+            }
+          },
+          {
+            "title": "12.3 实战代码（Google ADK SequentialAgent 分层回退）",
+            "summary": "原书演示如何用 Google ADK 的 `SequentialAgent` 编排三个职责单一的子 Agent，通过共享 `state` 标志位实现“精确查询失败 → 城市级泛化回退 → 友好致歉兜底”的三层容错管道。",
+            "code": "from google.adk.agents import Agent, SequentialAgent\n\n# Agent 1: 尝试主工具（精确地址查询），职责单一清晰\nprimary_handler = Agent(\n    name=\"primary_handler\",\n    model=\"gemini-2.0-flash-exp\",\n    instruction=\"\"\"Your job is to get precise location information.\nUse the get_precise_location_info tool with the user's provided address.\"\"\",\n    tools=[get_precise_location_info]\n)\n\n# Agent 2: 回退处理器，检查 state[\"primary_location_failed\"] 决定是否启用备用工具\nfallback_handler = Agent(\n    name=\"fallback_handler\",\n    model=\"gemini-2.0-flash-exp\",\n    instruction=\"\"\"Check if the primary location lookup failed by looking at state[\"primary_location_failed\"].\n- If it is True, extract the city from the user's original query and use the get_general_area_info tool.\n- If it is False, do nothing.\"\"\",\n    tools=[get_general_area_info]\n)\n\n# Agent 3: 纯推理汇总，若 state[\"location_result\"] 仍为空则优雅致歉\nresponse_agent = Agent(\n    name=\"response_agent\",\n    model=\"gemini-2.0-flash-exp\",\n    instruction=\"\"\"Review state[\"location_result\"] and present it clearly.\nIf state[\"location_result\"] does not exist or is empty, apologize that you could not retrieve the location.\"\"\",\n    tools=[]\n)\n\n# SequentialAgent 保证三个子智能体按严格顺序执行\nrobust_location_agent = SequentialAgent(\n    name=\"robust_location_agent\",\n    sub_agents=[primary_handler, fallback_handler, response_agent]\n)"
+          },
+          {
+            "title": "12.4 工程落地法则与 Reflection 联动避坑",
+            "summary": "将异常处理从“事后补救”升级为“架构级韧性”，需要注意错误分类、状态一致性与重试收敛边界。",
+            "points": [
+              "区分可重试与不可重试错误：网络超时/503 适合带退避重试；资金不足、权限拒绝、休市等业务错误严禁盲目重试",
+              "局部失败隔离（Bulkhead）：批处理场景（如文档解析、网页抓取）应按单条记录隔离异常并汇总失败报告，避免一颗老鼠屎毁掉整批任务",
+              "状态回滚防脏数据：涉及多步写入或交易操作失败时，必须执行 State Rollback 撤销半成品变更",
+              "结合 Reflection 模式自愈：初始调用抛错后，可用反思节点分析异常堆栈与输入参数，修正 Prompt 或工具入参后再重试（需限制最大反思次数）"
+            ],
+            "tip": "ADK 的 `SequentialAgent` + `state` 标志位模式非常适合把“主路径”与“回退路径”解耦：每个子 Agent 的指令极简、工具集最小化，大幅降低单 Agent 在复杂分支指令下选错工具的概率。"
+          },
+          {
+            "title": "12.5 At a Glance（速览法则）与参考文献",
+            "summary": "一页纸掌握异常处理与恢复模式的问题背景、核心解法、经验法则与原书参考文献。",
+            "table": {
+              "headers": ["维度", "核心总结"],
+              "rows": [
+                ["What（问题背景）", "现实环境中的工具报错、网络波动与畸形数据不可避免；缺乏结构化容错机制的 Agent 极易彻底崩溃，无法部署到关键业务"],
+                ["Why（解决方案）", "建立“主动错误检测 + 分级响应处理（日志/重试/回退/降级/通知）+ 恢复协议（回滚/诊断/自纠/人工升级）”的标准化韧性架构"],
+                ["Rule of Thumb（实践法则）", "凡是部署在动态现实环境、可能面临系统故障/工具错误/网络异常/不可预测输入且对可靠性有要求的 AI 智能体，均应默认采用本模式"]
+              ]
+            },
+            "links": [
+              {
+                "label": "Towards Fault Tolerance in Multi-Agent Reinforcement Learning (Shi et al., 2024)",
+                "url": "https://arxiv.org/abs/2412.00534",
+                "note": "arXiv:2412.00534，多智能体强化学习中的容错机制研究"
+              },
+              {
+                "label": "Improving Fault Tolerance and Reliability of Heterogeneous Multi-Agent IoT Systems (O'Neill, 2022)",
+                "url": "https://www.mdpi.com/2079-9292/11/17/2724",
+                "note": "Electronics 11(17): 2724，异构多智能体物联网系统容错与可靠性"
+              },
+              {
+                "label": "Code Complete, 2nd Edition (Steve McConnell, 2004)",
+                "url": "https://www.microsoftpressstore.com/store/code-complete-9780735619678",
+                "note": "Microsoft Press 经典软件工程防御式编程与异常处理参考"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在原书的 Google ADK `robust_location_agent` 示例中，`fallback_handler` 是如何决定是否调用备用工具 `get_general_area_info` 的？",
+            "options": [
+              "A. 每次都无条件调用备用工具覆盖主结果",
+              "B. 检查共享状态 `state[\"primary_location_failed\"]`：仅当为 True 时才从原查询提取城市调用备用工具，否则不做任何操作",
+              "C. 随机抛硬币决定是否回退"
+            ],
+            "answer_index": 1,
+            "explanation": "通过 `SequentialAgent` 串行执行并借助 `state` 标志位传递失败状态，实现干净的分层回退。"
+          },
+          {
+            "id": "q2",
+            "question": "自动金融交易 Agent 下单时遇到“资金不足”或“市场已休市”异常，最恰当的处理方式是？",
+            "options": [
+              "A. 立即无限次重试直到下单成功",
+              "B. 记录错误日志、停止重复提交同一无效交易，并通知用户或调整策略",
+              "C. 忽略报错并伪造交易成功回执"
+            ],
+            "answer_index": 1,
+            "explanation": "资金不足与休市属于非瞬态业务错误，盲目重试毫无意义且可能引发风控封禁。"
+          },
+          {
+            "id": "q3",
+            "question": "批处理文档 Agent 在处理 1000 份文件时遇到第 37 份文件损坏，按照异常处理模式最佳实践应当如何应对？",
+            "options": [
+              "A. 立即让整个批处理进程崩溃退出",
+              "B. 跳过损坏文件、记录错误日志、继续处理其余文件，并在结束时统一报告被跳过的文件清单",
+              "C. 删除前 36 份已处理好的结果"
+            ],
+            "answer_index": 1,
+            "explanation": "优雅降级与局部隔离能最大化保留批次吞吐价值，同时保证错误可追溯。"
+          },
+          {
+            "id": "q4",
+            "question": "异常处理与恢复模式与反思（Reflection）模式结合时，核心协同机制是什么？",
+            "options": [
+              "A. 初始尝试失败抛异常后，由反思过程分析失败根因并改进方法（如优化提示词/参数）后重新尝试解决错误",
+              "B. 反思模式会关闭所有异常日志",
+              "C. 两者完全互斥，不能在同一个系统中使用"
+            ],
+            "answer_index": 0,
+            "explanation": "异常触发反思分析，将单纯的“机械重试”升级为“带根因诊断的自我纠正”。"
+          }
+        ]
+      }
+    }
+  ]
+}

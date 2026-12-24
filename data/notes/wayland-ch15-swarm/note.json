@@ -1,0 +1,146 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch15-swarm",
+  "title": "第 15 章：Swarm 模式",
+  "tl_dr": "当任务数不固定、需中途加人或人类实时介入时，用 Lead-based Swarm：Lead 事件循环统筹规划与零成本 file_read 质检，Worker 复用（idle→reassign），通过共享 Workspace 广播 + P2P 私信协作。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC15%E7%AB%A0-Swarm%E6%A8%A1%E5%BC%8F/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Swarm", "多智能体", "Go"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 5 · 多 Agent 编排（Ch 13 - 16）",
+  "order": 15,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Swarm = Lead Agent（事件驱动统筹）+ Worker Agent（独立 ReAct 循环 + idle 复用）；Anthropic 16 个 Agent 写 C 编译器的实验证明：纯去中心化在单体协调任务上会互相踩踏，必须有 Lead 协调层。",
+        "takeaways": [
+          "Lead 三阶段：初始规划 → `workflow.Selector` 四类事件循环（`agent_idle` / `agent_completed` / 2分钟 `checkpoint` / `human_input`）→ 关闭合成",
+          "Worker 复用与零成本质检：完成后进入 `idle` 等待 Lead `file_read`（0 Token）验收，通过则 `assign_task` 复用或 `shutdown_agent`，不达标打回重写",
+          "双轨协作 + 实时 HITL：Workspace 增量广播（像公开频道/信息素）+ P2P Mailbox 点对点私信；人类通过 `human_input` 成为事件循环本身，随时改方向"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Lead-based Swarm 事件循环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Lead Agent 事件驱动循环 + Worker idle/reassign 复用 + Workspace/P2P 协作",
+        "code": "flowchart TD\n  Human[\"人类用户 (human_input 随时介入)\"] -->|\"Signal\"| Lead[\"Lead Agent 事件循环<br/>Selector: idle / completed / 2m checkpoint / human\"]\n  Lead -->|\"spawn / assign_task / revise_plan\"| W1[\"Worker A (独立 ReAct)\"]\n  Lead -->|\"spawn / assign_task\"| W2[\"Worker B (独立 ReAct)\"]\n  W1 -->|\"publish_data (广播增量)\"| WS[(\"共享 Workspace\")]\n  WS -->|\"下轮自动增量注入\"| W2\n  W1 <-->|\"P2P Mailbox (私信)\"| W2\n  W1 -->|\"agent_idle\"| Lead\n  Lead -->|\"0 Token file_read 质检\"| WS"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（15.1 - 15.11）",
+      "payload": {
+        "items": [
+          {
+            "title": "15.3 Anthropic 16-Agent C 编译器实验的三条血泪教训",
+            "summary": "2026 年 2 月 Anthropic 用 16 个无 Lead 的并行 Claude 写了 10 万行 Rust 版 C 编译器（花约 $2 万）：模块化特性时并行惊艳，编译 Linux 内核撞上同一个 ABI bug 时互相覆盖崩溃，最终靠引入 GCC 当 Oracle 才解开。",
+            "points": [
+              "教训 1：任务验证器（Task Verifier）的质量比 Prompt 更重要——如果验收标准不精确，Agent 会极其努力地解决错的问题",
+              "教训 2：基础设施（测试输出格式、`--fast` 抽样测试、进度文档）对效率的影响不亚于 Prompt",
+              "教训 3：从实验到产品（Claude Code agent team），Anthropic 放弃纯去中心化，转向“主 Agent 协调 + 子 Agent 执行”的 Lead-based 结构"
+            ]
+          },
+          {
+            "title": "15.4 & 15.5 Lead 的 12 种 Action 与 Worker 的 idle → reassign 复用",
+            "summary": "Lead 不干具体活，只在事件到达时调用决策（`spawn_agent`、`assign_task`、`file_read`、`revise_plan`、`interim_reply`、`shutdown_agent` 等 12 种动作）；Worker 干完不退出，保留 Running Notes 等待复派。",
+            "points": [
+              "复用优势：调研完公司 A 的 Worker 直接被 `assign_task` 去做分析，免去重新 spawn 和重复构建上下文的开销",
+              "零成本质检：Lead 用 `file_read` 直接检查 Worker 写入的文件（0 Token），内容单薄直接打回 RETRY",
+              "三层收敛检测：Worker 连续无工具调用、反复报错或超轮次时强制进 `idle`，交回 Lead 决定重试还是放弃"
+            ]
+          },
+          {
+            "title": "15.6 & 15.8 Workspace vs P2P 与事件循环内 HITL",
+            "summary": "Workspace 像 Slack 公开频道（一对多增量广播，适合“刚发现对手融资 5 亿，大家可能都用得上”），P2P 像私信（一对一精确请求）；人类不再是事后审批，而是随时可发 `human_input` 覆盖 Lead 决策的终极 Lead。",
+            "table": {
+              "headers": ["维度", "DAG（第 14 章）", "Lead-based Swarm（第 15 章）"],
+              "rows": [
+                ["任务与人数", "启动前固定", "运行时动态 spawn / revise_plan / reassign"],
+                ["数据流向", "显式依赖传纸条", "Workspace 增量广播 + P2P Mailbox 私信"],
+                ["质量把关", "默认无", "Lead 零成本 file_read 抽检打回"],
+                ["人类参与", "事后看结果", "human_input 事件 + 2 分钟 checkpoint + SSE 实时流"]
+              ]
+            },
+            "links": [
+              {
+                "label": "Anthropic: Building a C compiler with a team of parallel Claudes",
+                "url": "https://www.anthropic.com/research/building-c-compiler",
+                "note": "纯去中心化 Swarm 教训的原始工程复盘"
+              },
+              {
+                "label": "Anthropic: How we built our multi-agent research system",
+                "url": "https://www.anthropic.com/research/multi-agent-research-system",
+                "note": "从去中心化演进到主从协调架构的实践总结"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "Anthropic 16 个 Agent 写 C 编译器的实验中，纯去中心化架构在什么场景下出现了互相踩踏崩溃？",
+            "options": [
+              "A. 各自独立实现互不耦合的 C 语言基础特性时",
+              "B. 面对无法自然拆分的单体全局问题（如编译 Linux 内核撞上同一个 ABI Bug）时",
+              "C. 编写 README 文档时"
+            ],
+            "answer_index": 1,
+            "explanation": "纯去中心化适合低耦合模块化任务，一旦撞上需要全局协调的单体难题就会互相覆盖，必须引入 Lead 协调层。"
+          },
+          {
+            "id": "q2",
+            "question": "在 Swarm 模式中，为什么 Worker 读取共享 Workspace 数据必须采用“增量读取”而不是每轮全量读取？",
+            "options": [
+              "A. 防止多个 Agent 持续发布数据后，每个 Worker 每轮都把全量历史塞进上下文导致 Token 爆炸",
+              "B. 因为 Redis 每次只能返回 1 条记录",
+              "C. 因为旧数据会自动变成乱码"
+            ],
+            "answer_index": 0,
+            "explanation": "只拉取上次读取之后的新条目，既能实现信息扩散又守住上下文预算。"
+          },
+          {
+            "id": "q3",
+            "question": "Lead Agent 在 Swarm 中通过 `file_read` 验证 Worker 产出的核心工程好处是？",
+            "options": [
+              "A. 零 LLM Token 成本即可完成基础内容覆盖度检查，发现敷衍产出立即打回 RETRY",
+              "B. 可以绕过所有文件权限",
+              "C. 能把 Markdown 自动编译成机器码"
+            ],
+            "answer_index": 0,
+            "explanation": "低成本/零成本的确定性验收能防止 Worker 敷衍交差，又不显著推高协调费用。"
+          },
+          {
+            "id": "q4",
+            "question": "关于 Swarm 中“共享 Workspace”和“P2P Mailbox”的分工，以下最准确的描述是？",
+            "options": [
+              "A. 二者完全一样，随便选一个",
+              "B. Workspace 是一对多广播（像公开频道，共享未知消费者的新发现），P2P 是一对一私信（精确请求/委派）",
+              "C. Workspace 只能存图片，P2P 只能存数字"
+            ],
+            "answer_index": 1,
+            "explanation": "广播与点对点互补，分别对应群体信息素扩散与定向任务协同。"
+          }
+        ]
+      }
+    }
+  ]
+}

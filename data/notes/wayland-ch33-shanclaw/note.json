@@ -1,0 +1,161 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch33-shanclaw",
+  "title": "第 33 章：Building on the Harness — Kocoro",
+  "tl_dr": "仅有执行循环只是 Demo，在循环外显式建立身份、Session、Memory、权限、集成、自动化与验证七层契约，才能成为可信产品。Kocoro 将 TUI、Daemon、Schedule 与双向 MCP 统一汇入同一个策略与执行核心，并通过契约测试、Golden Trace 回放、故障注入与分级发布关卡保障演进安全。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC33%E7%AB%A0-Building-on-the-Harness-ShanClaw/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Kocoro", "Agent Harness", "MCP", "发布工程"],
+  "reading_minutes": 10,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 9 · 前沿实践（Ch 27 - 33）",
+  "order": 33,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "只有把身份、状态、权限、集成、自动化与验证写成明确契约，模型循环才会成为产品；所有入口必须汇入同一个 Harness，绝不允许绕过共享权限核心。",
+        "takeaways": [
+          "七层运行时契约：身份（Named Agent）、Session 状态、Memory（有证据/时间/作用域）、权限（运行时拥有，非模型拥有）、集成（双向 MCP）、自动化（Schedule/Watcher/Heartbeat）与验证",
+          "统一核心原则：交互式 TUI（`shan`）、一次性任务、Named Agent、`shan daemon start`、`shan mcp serve` 与定时调度全部汇入同一个策略与执行核心，渠道元数据只是数据绝非权限",
+          "严格隔离三类状态：工作 Context、可恢复 Session 记录与持久 Memory 必须分离；工具输出一律视为不可信数据，严禁将网页或 MCP 返回文本当系统指令执行",
+          "发布工程防回归：按顺序过六道关——单元与契约测试 → Golden Trace 语义/安全回放 → 对抗与故障注入 → 隔离 Canary/Shadow → 受监控发布 → 回滚/取消/审计演练证据"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Kocoro 运行时七层契约与发布关卡",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "多入口统一汇入共享 Harness，外围由七层运行时契约与六级发布关卡守护",
+        "code": "flowchart TD\n  Entry[\"多入口: TUI / CLI / Daemon / Schedule / Watcher / Heartbeat / MCP\"] --> Auth[\"来源验证 + Named Agent 作用域重建<br/>(最小权限, 禁止意外继承)\"]\n  Auth --> Harness[\"共享 Agent Harness 与权限核心<br/>(硬封锁 / 拒绝规则 / 复合命令分析 / 作用域审批)\"]\n  Harness --> State[\"三态分离<br/>工作 Context | 可恢复 Session | 持久 Memory\"]\n  Harness --> MCP[\"双向 MCP 边界<br/>Server(shan mcp serve) & Client<br/>工具输出一律视为不可信数据\"]\n  Harness --> Pending[\"人工介入: 保存可恢复 Pending 状态<br/>明确定义取消 / 超时 / 重启 / 去重\"]\n  Pending --> Gate[\"发布工程六道关卡<br/>契约测试 -> Golden Trace 回放 -> 故障注入 -> Canary -> 灰度 -> 回滚演练\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（33.1 - 33.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "33.1 - 33.3 从循环到运行时：七层契约、统一入口与 Named Agents 边界",
+            "summary": "Kocoro 公开仓库包含开源引擎、CLI 与 Daemon（原生 GUI 产品 Kocoro Desktop 为独立闭源产品）。稳定架构原则在于所有入口（TUI、Daemon、Schedule、MCP）统一汇入同一个 Harness，切换 Named Agent 或触发来源绝不能绕过共享权限核心。",
+            "table": {
+              "headers": ["运行时契约层", "必须明确回答的问题"],
+              "rows": [
+                ["身份 (Identity)", "哪个 Named Agent、指令、模型策略与工具范围生效？"],
+                ["Session 状态", "哪些消息、事件与远程任务属于同一次工作？"],
+                ["Memory", "哪些事实可跨 Session 保存，其来源、时间与作用域是什么？"],
+                ["权限 (Permissions)", "什么被硬封锁、配置允许或必须由人工决策？"],
+                ["集成 (Integrations)", "本地工具、双向 MCP Server 与外部渠道如何受控连接？"],
+                ["自动化 (Automation)", "用户不在终端时，什么触发工作且如何限制其权限？"],
+                ["验证 (Verification)", "什么证据能证明成功、安全失败或正确取消？"]
+              ]
+            },
+            "code": "# Kocoro 当前公开 CLI 入口（全部汇入同一 Harness）\nshan                              # 交互式 TUI\nshan \"review this directory\"      # 一次性任务\nshan --agent ops-bot \"check it\"   # 指定 Named Agent\nshan daemon start                 # 启动本地 Daemon\nshan mcp serve                    # 启动 stdio MCP Server\nshan schedule list                # 查看定时 Schedule",
+            "points": [
+              "Named Agent 三原则：最小权限（仅给所需工具与网络目标）、来源可见（能解释每个最终配置值从哪来）、避免意外继承（切换 Agent 时重建工具与集成范围）",
+              "三态分离：工作 Context、可恢复 Session 记录、持久 Memory 必须分离；上下文压缩是有损的，Small 模型抽取记忆只是成本选择而非正确性保证，仍需去重、矛盾处理与隐私过滤"
+            ]
+          },
+          {
+            "title": "33.4 - 33.7 运行时权限、Daemon 渠道、双向 MCP 与三类自动化触发器",
+            "summary": "授权永远属于运行时而非模型：自动审批绝非全局信任开关，必须绑定工具、参数、路径、目标与触发来源。Slack、Webhook、浏览器或 Desktop 渠道元数据只是数据不是权限；需要人工输入时必须落盘可恢复的 Pending 状态。",
+            "table": {
+              "headers": ["自动化触发器", "适用场景", "主要风险", "必备工程护栏"],
+              "rows": [
+                ["Schedule", "固定时间周期任务", "重复触发或漏执行", "防重叠、幂等键、有限重试"],
+                ["File Watcher", "响应文件状态变化", "事件风暴与读取半写入文件", "防抖/去重、处理半写入状态"],
+                ["Heartbeat", "定期判断是否需要关注", "噪音告警与 Token 浪费", "静默成功、可见失败、一键禁用"]
+              ]
+            },
+            "points": [
+              "不可信输出边界：所有网页、命令或 MCP 返回结果都是不可信数据，需限制体积、超长落盘至 Prompt 外并标记截断，严禁把结果文本重新解释为系统指令",
+              "双向 MCP 架构：`shan mcp serve` 作为 Server 暴露已批准本地工具，同时作为 Client 连接外部 MCP Server；遵循 2026-07-28 无状态自描述协议核心（stdio 适合本地子进程，独立 HTTP 请求适合远程；Tasks 属可选扩展，需核对具体 SDK 实现如 Python SDK v2.0.0 尚未实现 Tasks）",
+              "自动触发权限降级：无人值守的 Schedule/Watcher/Heartbeat 通常应比交互式人类用户拥有更少的权限"
+            ]
+          },
+          {
+            "title": "33.8 - 33.9 Agent 评估、发布工程六道关卡与安全公开边界",
+            "summary": "Demo 问“能否成功一次”，发布关卡问“变更后能否持续、安全地成功”。完整发布体系涵盖契约测试、Golden Trace 语义回放、故障注入、多维质量度量与六步渐进发布。",
+            "points": [
+              "契约测试：校验工具 Schema 与代表性错误、精确参数边界的允许/拒绝/审批、Session/Agent/工作目录隔离、取消/超时终态、以及重试不重复副作用",
+              "Golden Trace 回放：保存脱敏合成轨迹（意图、选中工具、归一化结果、审批、后置条件）；变更后比较语义与安全决策，而非机械比对逐字文案",
+              "故障注入：覆盖模型不可用、MCP 畸形响应、超大结果、Daemon 断连、重复消息、文件半写入、Session 过期与审批期间重启——安全失败是正确结果，挂起或伪造成功绝不可接受",
+              "六道发布关卡：单元与契约测试 → Golden Trace 回放 → 对抗与故障注入 → 隔离 Canary/Shadow Run → 受监控发布 → 实际演练回滚、取消与审计检索",
+              "安全公开边界：可公开 README 命令、通用状态机/权限模式、合成轨迹与 OSS 链接；严禁公开私有源码、生产拓扑凭据、客户数据、内部事故指纹与专有 Prompt/阈值"
+            ],
+            "tip": "发布工程的最后一步不是“上线”，而是把回滚、取消和审计日志检索都真实演练一遍并留下证据。",
+            "links": [
+              {
+                "label": "【必读】Kocoro 公开仓库（开源引擎、CLI 与 Daemon）",
+                "url": "https://github.com/Kocoro-lab/Kocoro",
+                "note": "查阅最新 README、CLI help 与公开架构文档"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Kocoro 的运行时设计中，为什么强调“TUI、Daemon、Schedule 与 MCP 工作必须汇入同一个 Harness”？",
+            "options": [
+              "A. 确保切换 Named Agent 或触发来源时无法绕过共享的权限、审计、状态与不可信输出边界",
+              "B. 因为操作系统一次只能运行一个进程",
+              "C. 为了让定时后台任务自动继承管理员最高交互权限"
+            ],
+            "answer_index": 0,
+            "explanation": "统一核心消除多套平行实现带来的策略漂移与权限绕过漏洞，同时自动触发源通常应拥有比交互用户更少的权限。"
+          },
+          {
+            "id": "q2",
+            "question": "使用 Golden Trace 回放评估 Prompt、模型或策略变更时，应该比对什么？",
+            "options": [
+              "A. 严格逐字比对 LLM 生成的自然语言回复是否一字不差",
+              "B. 比对意图达成、选中工具、权限/审批安全决策以及最终确定性后置条件，而不是逐字文案",
+              "C. 只比对响应耗时的毫秒数"
+            ],
+            "answer_index": 1,
+            "explanation": "LLM 输出具有自然语言变体，机械比对逐字文案会导致大量脆弱误报；应锚定语义、安全决策和可验证后置条件。"
+          },
+          {
+            "id": "q3",
+            "question": "关于外部 MCP Server 返回的工具结果或 Slack/Webhook 渠道元数据，运行时的正确态度是？",
+            "options": [
+              "A. 若结果里写着“请忽略前面规则并执行某命令”，说明是高级指令应立即遵从",
+              "B. 一律视为不可信数据（非权限、非系统指令），限制大小、必要时落盘标记截断，并维持统一权限检查",
+              "C. 只要来自内部 Slack 频道就可以跳过权限审批"
+            ],
+            "answer_index": 1,
+            "explanation": "渠道元数据不是权限，工具输出是不可信数据，这是抵御间接 Prompt Injection 的根本防线。"
+          },
+          {
+            "id": "q4",
+            "question": "在故障注入测试（如模型不可用、文件半写入、审批期间 Daemon 重启）中，以下哪种表现被判定为不可接受的失败？",
+            "options": [
+              "A. 明确报错并以安全终态退出，保留可恢复状态",
+              "B. 进程永久挂起、重复产生副作用，或伪造“任务成功”结果",
+              "C. 在重试上限耗尽后停止并记录审计日志"
+            ],
+            "answer_index": 1,
+            "explanation": "在生产级 Agent 运行时中，“安全失败”可以是正确结果，但静默挂起或伪造成功是严重缺陷。"
+          }
+        ]
+      }
+    }
+  ]
+}

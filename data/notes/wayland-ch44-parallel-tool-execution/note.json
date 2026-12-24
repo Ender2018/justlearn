@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch44-parallel-tool-execution",
+  "title": "第 44 章：并行工具执行",
+  "tl_dr": "工具并发分发必须按“单次调用的并发安全性”而非工具名的“只读性”分批；对 `bash` 等多用途命令执行严格的 fail closed 三道过滤（禁含换行在内的 shell 元字符、白名单起始 token、认得出的只读子命令形状），并在客户端先支持按 `tool_use_id` 归因结果后才默认开启并发。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC44%E7%AB%A0-%E5%B9%B6%E8%A1%8C%E5%B7%A5%E5%85%B7%E6%89%A7%E8%A1%8C",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "并发执行", "Bash安全", "tool_use_id", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 44,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "假阴性（错向串行）花的是几毫秒延迟，假阳性（错向并行）花的是你的代码仓库；先有 `tool_use_id` 结果归因，再开并行批次。",
+        "takeaways": [
+          "“只读”与“并发安全”在两个方向都会分叉（拿排他锁的读不并发安全；写互不相交资源可并发），分批必须按**这一次调用**的并发安全性判定，未实现新 Trait 的工具安全回退到只读属性",
+          "`bash` 分类器坚持 fail closed 三道关：无任何 shell 元字符（含换行 `\\n` / 回车 `\\r`）、已知只读起始 token、可证明安全的子命令形状（如 `git config` 只认 `--get`/`--list`，`--output`/`--ext-diff` 取消资格）",
+          "并发完成顺序乱序，必须在工具状态事件中携带 `tool_use_id` 并以能力令牌协商；客户端能按 ID 配对后才默认开启并发 bash，否则 UI 会把正确数据挂到错误卡片上",
+          "并发的三大隐性代价：审批必须在批次前解决（避免弹窗竞速）、大结果并发返回 4 倍加速撞穿每轮聚合预算、日志交错降低可调试性"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "调用级并发安全分批与 Bash 过滤",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "按单次调用并发安全性划分批次：Bash 三道 fail-closed 过滤与 tool_use_id 结果归因",
+        "code": "flowchart TD\n  Calls[\"模型单轮发出多个工具调用\"] --> Trait{\"工具实现并发安全 Trait?\"}\n  Trait -->|\"未实现\"| Fallback[\"回退到工具只读属性<br/>(保持既有行为无风险)\"]\n  Trait -->|\"已实现 (如 bash)\"| F1{\"过滤 1: 含 shell 元字符?<br/>(管道/重定向/&&/替换/换行)\"}\n  F1 -->|\"含任意元字符\"| Serial[\"退化为大小=1 的串行批次<br/>(不拒绝执行，仅不并行)\"]\n  F1 -->|\"干净\"| F2{\"过滤 2: 起始 token 在白名单?\"}\n  F2 -->|\"未知 (如 npm/curl/rm)\"| Serial\n  F2 -->|\"已知 (如 git)\"| F3{\"过滤 3: 子命令与参数可证只读?<br/>(禁 --output / --ext-diff)\"}\n  F3 -->|\"无法证明 (如无 --get 的 git config)\"| Serial\n  F3 -->|\"已证明安全\"| Par[\"合并入并发批次执行\"]\n  Fallback -->|\"只读\"| Par\n  Fallback -->|\"非只读\"| Serial\n  Par --> Id[\"事件携带 tool_use_id<br/>客户端按 ID 配对卡片\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（44.1 - 44.7）",
+      "payload": {
+        "items": [
+          {
+            "title": "44.1 - 44.2 为什么按“调用级并发安全”分批，而不是按“只读”",
+            "summary": "同一轮里 `git log`、`cat config.yaml`、`git stash list` 进并发批次，而实质只读的 `git config --global core.editor` 却被单独串行——因为 `git config` 多一个参数就变成写，分类器只认显式 `--get`/`--list`。这种不对称是核心设计：错向串行只花毫秒，错向并行会损坏共享状态。",
+            "code": "bash(\"git log --oneline -10\")           -> 并发批次\nbash(\"cat config.yaml\")                 -> 并发批次\nbash(\"git stash list\")                  -> 并发批次\nbash(\"git config --global core.editor\") -> 串行（大小为 1 的批次，无法证明无写入）",
+            "points": [
+              "只读 vs 并发安全双向分叉：拿排他锁的读是只读但不并发安全；写两个完全独立资源的操作非只读但并发安全",
+              "安全属性属于“这一次调用（含参数）”而非工具名：`file_read` 任意参数皆安全，`bash` 则取决于命令字符串",
+              "渐进式回退：未实现并发安全 Trait 的旧工具自动回退到只读标志，让新维度从“全系统风险”降为“逐工具改进”"
+            ]
+          },
+          {
+            "title": "44.3 Bash 的 Fail-Closed 三道防线",
+            "summary": "保守的分类器从不阻塞工作，只是把不认识的调用放进大小为 1 的串行批次。任何命令想进入并发批次必须同时通过三道硬过滤。",
+            "table": {
+              "headers": ["过滤关卡", "拦截对象与原理", "典型案例"],
+              "rows": [
+                ["1. 严禁 shell 元字符", "拦截管道、重定向、`&&`、命令替换以及**换行/回车**（换行本质是命令分隔符，多行“单命令”实为多条命令）", "模型把命令排版成多行时，第二行未经分类直接逃逸"],
+                ["2. 已知起始 token 白名单", "起始命令不在严格只读白名单中一律串行", "`npm install`、`curl`、`rm` 直接串行；`git` 进入下一关"],
+                ["3. 可证安全的子命令形状", "跳过全局选项校验子命令，并拦截写文件或执行外部命令的参数", "`git push`、`git config`（无 `--get`/`--list`）、含 `--output`/`--ext-diff` 全部取消并发资格"]
+              ]
+            }
+          },
+          {
+            "title": "44.4 并发结果的二阶问题：`tool_use_id` 与上线时序",
+            "summary": "串行执行时结果按顺序返回，UI 可按位置配对；并发执行必然乱序完成，若事件流只有“某工具完成了”，UI 会把输出错挂到其他调用卡片上。",
+            "points": [
+              "协议归因：工具生命周期事件（`tool_status`）必须携带 `tool_use_id`，客户端按 ID 配对而非按到达顺序",
+              "能力令牌协商：Daemon 在握手时声明该线协议能力，绝不靠嗅探版本号猜测",
+              "严格发布时序：Phase C 注释明示“先让 Desktop 消费 `tool_use_id`，**然后**才将并发 bash 默认开启”——把正确数据显示在错误调用上比慢更糟"
+            ]
+          },
+          {
+            "title": "44.5 - 44.7 并行的三大隐性代价、常见陷阱与快照证据",
+            "summary": "并发不是免费的午餐，批次保守不仅为了数据安全，也为了审批体验、上下文预算和事后可调试性。",
+            "points": [
+              "代价 1 审批顺序：同批次两个需审批调用若并发弹出，顺序无保证；审批必须在批次执行**之前**解决",
+              "代价 2 上下文压力：4 个并发工具同时吐出大结果，撞穿第 36 章每轮聚合上限的速度快 4 倍",
+              "代价 3 可调试性：并发会让 4 个调用的日志交错，故障因果链难以追踪",
+              "避坑清单：整体放行多用途二进制（`git`/`npm`/`docker`/`kubectl` 都不是单条命令）、忘记换行是元字符、误把“测试变绿”当成并发安全证明（并发 Bug 依赖时序，保守分类才是真正防线）"
+            ],
+            "links": [
+              {
+                "label": "【源码】partition.go（只读回退 L36 / 并发安全分批 L41 / 批次执行 L51）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/partition.go#L41",
+                "note": "Kocoro 4ec6772 工具调用分区与并发调度"
+              },
+              {
+                "label": "【源码】bash_concurrency.go（保守分类器 L61 / --output 与 --ext-diff 拦截 L115 / git 子命令检查 L166）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/tools/bash_concurrency.go#L61",
+                "note": "fail-closed bash 并发分类完整实现"
+              },
+              {
+                "label": "【源码】config.go L449（Phase C 客户端支持 tool_use_id 后默认开启并发 bash）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/config/config.go#L449",
+                "note": "功能上线与协议能力就绪的严格先后时序"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么 `git config --global core.editor` 明明是只读查询，却被 bash 并发分类器拎出来串行执行？",
+            "options": [
+              "A. 因为分类器有 Bug 认不出 `git` 命令",
+              "B. 因为 `git config` 多接一个值就会变成写操作，分类器坚持 fail closed（只放行显式 `--get`/`--list`），宁可付出假阴性的毫秒延迟，也绝不冒假阳性损坏仓库的风险",
+              "C. 因为所有 `git` 命令都不允许并发"
+            ],
+            "answer_index": 1,
+            "explanation": "假阴性代价是几毫秒延迟，假阳性代价是数据/仓库损坏，分类器必须按这个不对称来调优。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么 bash 并发分类器要把换行符（`\\n`）和回车符（`\\r`）当作危险的 shell 元字符拦截？",
+            "options": [
+              "A. 换行符本身就是 shell 的命令分隔符，一条包含换行的“单条命令”实际上是两条命令，第二条可能完全未经安全分类就被并发执行",
+              "B. 因为 JSON 字符串不支持换行符",
+              "C. 因为换行符会导致终端字体变大"
+            ],
+            "answer_index": 0,
+            "explanation": "模型经常把命令排版成多行；若不把换行当元字符，第一行 `git status` 通过检查后，第二行的写命令就会逃逸进并发批次。"
+          },
+          {
+            "id": "q3",
+            "question": "为什么必须在桌面端消费 `tool_status` 事件中的 `tool_use_id` 之后，才默认开启并发 bash 批次？",
+            "options": [
+              "A. 并发执行的工具完成顺序会乱序，没有 `tool_use_id` 归因时 UI 只能按位置配对，会把正确结果挂到错误的调用卡片上",
+              "B. 因为后端不传 `tool_use_id` 就无法编译",
+              "C. 为了让前端多发几次网络请求"
+            ],
+            "answer_index": 0,
+            "explanation": "把正确数据显示在错误调用卡片上比串行更糟糕，会直接摧毁用户对界面的信任。"
+          },
+          {
+            "id": "q4",
+            "question": "如果一个并发批次里的多个工具调用都需要人工审批，审批应该在什么时候处理？",
+            "options": [
+              "A. 在并发批次内部同时弹出多个审批框竞速处理",
+              "B. 在批次执行之前统一解决审批，避免多个弹窗乱序竞速",
+              "C. 并发工具不需要审批"
+            ],
+            "answer_index": 1,
+            "explanation": "并发批次内竞速弹窗既破坏用户体验又难以保证审批顺序，审批必须在进入并发执行前解决。"
+          }
+        ]
+      }
+    }
+  ]
+}

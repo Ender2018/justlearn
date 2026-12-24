@@ -1,0 +1,148 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch10-planning",
+  "title": "第 10 章：Planning 模式",
+  "tl_dr": "Planning 不是“一次想完美再动手”，而是“分解（含 Produces/Consumes/Boundaries）→ 按拓扑执行 → 覆盖度评估 + 确定性护栏 → 补充查询”的持续收敛循环。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC10%E7%AB%A0-Planning%E6%A8%A1%E5%BC%8F/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Planning", "Go", "生产架构"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 4 · 单 Agent 模式（Ch 10 - 12）",
+  "order": 10,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Planning 回答三个问题：如何分解（3-7 个子任务 + 范围边界）、如何执行（parallel / sequential / DAG 拓扑排序）、何时停止（LLM 覆盖度评估 + 确定性护栏双保险）。",
+        "takeaways": [
+          "精细子任务结构：用 `Produces`/`Consumes` 声明数据依赖，用 `BoundariesSpec`（InScope/OutOfScope）防多子任务重复劳动",
+          "覆盖度评估绝不能完全信任 LLM：必须叠加确定性规则（如字数 < 500 却声称高覆盖度直接降为低置信度、达 MaxIterations 强制收口）",
+          "补充查询生成要具备多语言与多源备选意识（例如查日本公司用日语搜索、直访域名或查 Crunchbase）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Planning 迭代闭环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "分解 → 拓扑执行 → 覆盖度评估 + 确定性护栏 → 补充查询闭环",
+        "code": "flowchart TD\n  Q[\"复杂研究需求\"] --> Dec[\"DecomposeTask 任务分解<br/>Produces / Consumes / Boundaries\"]\n  Dec --> Sort[\"拓扑排序执行<br/>无依赖 Parallel / 有依赖 DAG\"]\n  Sort --> Syn[\"综合当前结果 Synthesis\"]\n  Syn --> Eval[\"覆盖度评估 + 4 条确定性护栏\"]\n  Eval --> Stop{\"质量≥85%无关键缺口<br/>或达 MaxIterations?\"}\n  Stop -->|\"否\"| SubQ[\"针对 CriticalGaps 生成补充查询\"] --> Sort\n  Stop -->|\"是\"| Done[\"输出最终结构化报告\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（10.1 - 10.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "10.3 子任务设计：Produces/Consumes 依赖 + Boundaries 范围边界",
+            "summary": "子任务绝不只是一句话描述——声明输入输出可自动构建 DAG 拓扑，声明 InScope/OutOfScope 可防止子任务互相踩脚重复搜同一块内容。",
+            "code": "type Subtask struct {\n    ID           string\n    Description  string\n    Dependencies []string        // 依赖的其他子任务 ID\n    Produces     []string        // 产出物（如 company_info）\n    Consumes     []string        // 消费物\n    Boundaries   *BoundariesSpec // InScope / OutOfScope 防重叠\n}"
+          },
+          {
+            "title": "10.4 & 10.5 执行策略与覆盖度评估的 4 条确定性护栏",
+            "summary": "无依赖走 Parallel 最快，有依赖走 DAG 拓扑排序；评估是否继续时，必须用确定性代码覆盖 LLM 的飘忽判断。",
+            "points": [
+              "规则 1：第 1 轮迭代且覆盖度 < 0.5 → 强制继续",
+              "规则 2：仍存在 `CriticalGaps` 且未达最大迭代次数 → 强制继续",
+              "规则 3：达到 `MaxIterations`（如 3 轮）→ 必须停止并收口，绝不无限循环",
+              "规则 4：综合结果不到 500 字却自称覆盖度 > 0.7 → 强制标为 `ConfidenceLevel = low`"
+            ]
+          },
+          {
+            "title": "10.6 - 10.9 补充查询、四大常见坑与适用判断",
+            "summary": "判断标准很简单：如果交给实习生你会先和他列个大纲，那 Agent 就需要 Planning；单步查天气或写个简单函数直接 ReAct 即可。",
+            "table": {
+              "headers": ["常见坑", "症状与后果", "工程解法"],
+              "rows": [
+                ["过度分解", "拆出 20+ 个碎任务，协调成本高于执行成本", "经验法则：研究任务 3–7 个子任务即可"],
+                ["范围重叠", "“研究产品”与“研究服务”互相撞车浪费 Token", "显式填写 `InScope` / `OutOfScope`"],
+                ["无限迭代", "死盯 100% 覆盖度永远不收敛", "三重终止：达标（≥0.85 且无关键缺口）/ 预算耗尽 / 达最大轮次"],
+                ["忽略依赖", "并行启动导致 B 消费 A 的空数据失败", "严格按拓扑排序分层执行"]
+              ]
+            },
+            "links": [
+              {
+                "label": "【必读】strategies/dag.go（DAGWorkflow 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/strategies/dag.go",
+                "note": "看 DecomposeTask → 依赖判断 → 策略执行 → ReflectOnResult 完整链路"
+              },
+              {
+                "label": "【选读】activities/decompose.go",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/decompose.go",
+                "note": "看 DecompositionResult 结构与复杂度打分"
+              },
+              {
+                "label": "【选读】activities/types.go",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/types.go",
+                "note": "看 Subtask 与 BoundariesSpec 结构体定义"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在子任务定义中添加 `BoundariesSpec`（InScope / OutOfScope）主要解决什么问题？",
+            "options": [
+              "A. 防止多个子任务范围重叠导致重复搜索、浪费 Token 和综合去重困难",
+              "B. 限制 Go 协程的内存大小",
+              "C. 让所有子任务都变成串行执行"
+            ],
+            "answer_index": 0,
+            "explanation": "MECE 式的显式边界声明能防止“研究产品”和“研究服务”互相撞车。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么覆盖度评估必须叠加确定性护栏规则，而不能完全相信 LLM 返回的 `OverallCoverage`？",
+            "options": [
+              "A. LLM 判断不稳定，可能只写了 200 字却自称覆盖度 95%，或陷入无限追求 100% 的死循环",
+              "B. 因为 LLM 无法输出浮点数",
+              "C. 规则护栏可以替代大模型写作"
+            ],
+            "answer_index": 0,
+            "explanation": "确定性护栏（字数校验、关键缺口强制继续、最大轮次强制终止）让系统行为可预测。"
+          },
+          {
+            "id": "q3",
+            "question": "一个典型深度研究任务，最合适的子任务分解粒度通常是？",
+            "options": [
+              "A. 拆成 50 个极细原子步骤",
+              "B. 3–7 个职责清晰、边界明确的子任务",
+              "C. 永远不拆，全塞给 1 个子任务"
+            ],
+            "answer_index": 1,
+            "explanation": "过度分解会导致协调和 LLM 调用开销反超执行本身，3–7 个子任务是工程甜点区。"
+          },
+          {
+            "id": "q4",
+            "question": "若子任务 B 依赖 A 的输出、C 也依赖 A、D 同时依赖 B 和 C，最合理的执行顺序是？",
+            "options": [
+              "A. A、B、C、D 全部同时并发",
+              "B. 拓扑排序：先 A → 再 [B, C 并行] → 最后 D",
+              "C. 先执行 D 再执行 A"
+            ],
+            "answer_index": 1,
+            "explanation": "按依赖图拓扑排序，既保证数据前置就绪，又最大化无依赖分支的并行度。"
+          }
+        ]
+      }
+    }
+  ]
+}

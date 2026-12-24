@@ -1,0 +1,174 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch39-prompt-cache-stability",
+  "title": "第 39 章：Prompt Cache 稳定性",
+  "tl_dr": "Provider 缓存的是逐字节前缀而非语义：必须将 Prompt Cache 视为序列化契约，按共享范围与变化频率分配稀缺的 4 个 Breakpoint，将时间戳等易变值严控在 `<!-- cache_break -->` 之后，权限改在执行期检查不改 Schema，Fork 请求只从已发送 Artifact 原样追加，并对每次有意重写记录旧/新 Hash 归因。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC39%E7%AB%A0-Prompt-Cache%E7%A8%B3%E5%AE%9A%E6%80%A7",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Prompt Cache", "Serialization", "Observability", "Go"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 39,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Prompt Cache 不是 Provider 偶尔赏赐的优化，而是 Request Builder 必须履行的逐字节序列化契约——语义等价毫无意义，第一个不同的字节就是复用终止的位置。",
+        "takeaways": [
+          "Wire 前缀顺序与断点分配：按 Anthropic `tools → system → messages` 顺序分配稀缺的 4 个 Breakpoint（BP #2 `tools[-1]` → BP #1 `system[0]` → BP #4 `messages[-2]` 滚动历史 → BP #3 当前消息 `<!-- cache_break -->` 前缀）",
+          "稳定与易变由 Wire 位置决定：当前日期、工作目录、Memory Recall、Skill 列表等易变值必须放在 `<!-- cache_break -->` 之后；把时间戳放进 System Prompt 会让其后整段滚动历史每分钟全灭",
+          "三权分立保护前缀：Deferral 决定初始可见 Schema，Authorization 用 `activeSkillFilter` 在执行期拒绝而不删改 `tools[]`，Caching 要求二者各自守住字节边界",
+          "原样 Fork 与漂移归因：推测/Turn 后调用通过 `BuildForkedRequest(main, opts)` 从已 Dispatch 请求只做追加且不改 `MaxTokens`/Temperature/Thinking；开启 `SHANNON_CACHE_DEBUG=1` 记录每次有意重写的旧/新 Hash"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "四个 Cache Breakpoint 的 Wire 布局",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "按共享范围与变化频率排列的 Wire 前缀与 4 个 Breakpoint 分配（跨用户 → 滚动历史 → 单 Session → 易变尾部）",
+        "code": "flowchart LR\n  T[\"1. tools[] 确定排序<br/>执行期鉴权不改数组<br/>[BP #2: tools[-1]]\"] --> S[\"2. system[0]<br/>同 OS 跨用户共享规则<br/>(严禁放时间戳/用户配置)<br/>[BP #1: system[0]]\"]\n  S --> H[\"3. 滚动对话历史<br/>(剥离旧脚手架)<br/>[BP #4: messages[-2]]\"]\n  H --> U1[\"4. 当前用户消息稳定前缀<br/>单 Session 指令/Sticky Context<br/>[BP #3: cache_break 之前]\"]\n  U1 --> CB[\"<!-- cache_break -->\"]\n  CB --> U2[\"5. 当前 Turn 易变尾部<br/>当前日期/工作目录/Memory Recall/原文\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（39.1 - 39.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "39.1 & 39.2 序列化契约：为什么语义等价照样白花 $0.67/Turn",
+            "summary": "承接第 35 章截断事故：一条超大用户消息因截断点随历史长度每轮漂移，导致每轮追问都在同一条消息处打断前缀、重新按 Cache Creation 计费（约 $0.67/Turn）。Anthropic Messages API 严格按 `tools → system → messages` 拼接 Cache Key，任何一处非确定性字节都会立刻终止后续所有复用。",
+            "points": [
+              "常见隐蔽漂移源：遍历无序 Map 导致 `tools [a,b,c]` 变成 `[b,a,c]`、Skill 激活后过滤 Schema、把当前时间写进 System Prompt、把 `{}` 序列化成 `null`、压缩时改写历史消息",
+              "测试纪律：必须对实际序列化后的 Wire 字节做快照测试，不能只做对象 Deep Equal（两个 Deep Equal 的 Map 完全可能序列化出不同字节序）"
+            ]
+          },
+          {
+            "title": "39.3 & 39.4 四个稀缺 Breakpoint 的 Wire 分配与位置铁律",
+            "summary": "公开快照中仅有 4 个可用 Cache Breakpoint（Kocoro 放置内容并发出纯文本 `<!-- cache_break -->`，Cloud 转换为 Provider 的 `cache_control` Block）。编号来自历史而非 Wire 顺序，架构核心是按共享范围与变化频率分层：`cross-user stable → session-stable → rolling history → current-turn volatile`。",
+            "table": {
+              "headers": ["历史编号", "Wire 顺序与位置", "稳定边界与共享范围", "关键不变量"],
+              "rows": [
+                ["BP #2", "第 1 位：`tools[-1]`", "完整且确定排序的 Tool Schema 数组", "排在最前；若它变化，后面 BP #1 也无法跨用户共享"],
+                ["BP #1", "第 2 位：`system[0]`", "同一 OS 跨用户共享的 Persona 与核心规则", "严禁放入用户级 MCP 名称、Deferred 列表或时间戳"],
+                ["BP #4", "第 3 位：`messages[-2]` 末合格 Block", "滚动的对话历史前缀", "吸收上一 Turn 易变尾部；切勿随意增删旧 Marker"],
+                ["BP #3", "第 4 位：当前用户消息前缀", "单 Session 指令、Sticky Context、用户工具目录", "持久化历史会剥离脚手架，故每次请求始终恰好只有一个 `<!-- cache_break -->`"]
+              ]
+            },
+            "tip": "位置比标签更重要：在 System Prompt 里写注释 `<!-- volatile -->` 不会让字节隐形，只要时间戳在 Wire 上排在历史之前，就会每分钟击穿所有后续 Breakpoint（只有排在最前的 Tools 能幸存）。当前日期、工作目录、Memory Recall、原始用户文本、Skill 列表与语言指令必须全部放在 `<!-- cache_break -->` 之后。"
+          },
+          {
+            "title": "39.5 & 39.6 权限不重塑前缀 & 从已 Dispatch 请求原样 Fork",
+            "summary": "当活动 Skill 声明 `allowed-tools` 时，若在调用前删掉不允许的 Schema，会导致 `tools[]` 在 Run 中途变化、直接击穿 BP #2 及之后所有缓存。正确做法是保持 `tools[]` 不变，在执行前由 `activeSkillFilter` 拦截并返回 Denial Result。",
+            "points": [
+              "三机制分离：Deferral 管初始可见 Schema，Authorization 管执行期拦截，Caching 要求二者共同守住字节边界；绝不能合并成一个“Tool Filtering”步骤",
+              "安全 Fork 契约：Turn 后建议与推测调用绝不能从高层状态重建请求，必须用 `BuildForkedRequest(main, opts)` 从 Dispatch 时捕获的确切请求出发，为 `Messages` 分配新 Slice、复制 `Thinking` 指针值、`tools[]` 共享只读，仅追加 Fork 专属消息",
+              "禁止构建后“省钱微调”：Fork 返回后再降低 `MaxTokens`、改 Temperature、过滤工具或限制 Thinking 都会改变 Cache Key 字段，把热调用变成更贵的冷调用"
+            ]
+          },
+          {
+            "title": "39.7 测量漂移与归因，而不只看命中率",
+            "summary": "单纯的 Cache Miss 指标不会告诉你第一个不同字节在哪里。启用 `SHANNON_CACHE_DEBUG=1` 后，每次有意原地重写（Tier 1 压缩、Observation Window 裁剪、Image Strip、查询期预算）都会记录 Action、Message Index 与旧/新 Hash，从而与紧邻请求日志精确关联；若无重写事件而前缀 Hash 仍变，即可锁定非确定性序列化 Bug。",
+            "points": [
+              "归因与策略分离：`cache_source` 仅用于标记 Desktop/TUI/Channel/Schedule/Helper/One-shot 流量做成本对比，在此快照中绝不兼作 TTL 策略开关",
+              "多维评估：同时追踪 Cache Read、Cache Creation、延迟、每用户 Turn 模型调用数与任务成功率——高命中率可能掩盖冗余调用，低 Creation/Read 比也可能掩盖任务失败"
+            ]
+          },
+          {
+            "title": "39.8 & 39.9 Kocoro 源码快照证据、常见陷阱与延伸阅读",
+            "summary": "以下源码与文档对应 `4ec6772` 快照，完整记录了 4 Breakpoint 布局、规范化规则、原样 Fork 与调试遥测。",
+            "points": [
+              "陷阱 1 测试对象不测 Wire 字节 → 漏掉 Map 无序序列化漂移",
+              "陷阱 2 保留每一个旧 Marker → 在 4 插槽上限下腾位置反而改写本想匹配的 Block",
+              "陷阱 3 重建 Fork 或构建后修改参数 → 亲手毁掉父请求的热前缀复用"
+            ],
+            "links": [
+              {
+                "label": "【必读】docs/cache-strategy.md L16 / L38 / L49 / L83 / L97",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/docs/cache-strategy.md#L16",
+                "note": "四个 Breakpoint 精确位置、跨用户 BP #1 不变量、易变尾部与规范化规则"
+              },
+              {
+                "label": "【必读】forkedrequest.go L34（原样 Fork 字节一致契约）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/forkedrequest.go#L34",
+                "note": "看 BuildForkedRequest 如何共享只读 tools 并只做追加"
+              },
+              {
+                "label": "【选读】loop.go L2709 & gateway.go L320",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/client/gateway.go#L320",
+                "note": "执行期 Skill Allowlist 检查与旧/新 Hash 缓存调试遥测事件"
+              },
+              {
+                "label": "【延伸阅读】Prompt Cache 的字节稳定性测试",
+                "url": "https://waylandz.com/blog/zh/byte-stability-prompt-cache/",
+                "note": "工具 Schema 固定、确定性排序与请求快照测试工程实践"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "按照 Anthropic Messages API 的前缀拼接顺序（`tools → system → messages`），如果在 `system[0]` 中写入一个每分钟更新的当前时间戳，会导致哪些 Breakpoint 失效？",
+            "options": [
+              "A. 仅影响 `system[0]` 本身，不影响后面的对话历史",
+              "B. `system[0]` 以及排在它后面的全部 Breakpoint（包括整段滚动对话历史 BP #4 与单 Session 前缀 BP #3）都会每分钟失效，仅排在最前的 `tools[-1]`（BP #2）能保住",
+              "C. 只要加上 `<!-- volatile -->` 注释就不会影响缓存"
+            ],
+            "answer_index": 1,
+            "explanation": "前缀缓存在第一个不同字节处终止，注释无法让字节隐形；易变值必须在 Wire 上位于 `<!-- cache_break -->` 之后。"
+          },
+          {
+            "id": "q2",
+            "question": "当活动 Skill 声明了 `allowed-tools` 白名单时，为什么 Kocoro 选择在执行期用 `activeSkillFilter` 拒绝调用，而不是在请求前过滤 `tools[]` 数组？",
+            "options": [
+              "A. 在 Run 中途删改 `tools[]` 会击穿排在最前的 BP #2 及其后整条缓存前缀；执行期拒绝既保证安全又保持 `tools[]` 字节稳定",
+              "B. 因为 Go 切片不支持删除元素",
+              "C. 因为模型必须调用被禁止的工具"
+            ],
+            "answer_index": 0,
+            "explanation": "把授权留在执行期、不重塑 Schema 前缀，才能让安全机制与 Prompt Cache 互不破坏。"
+          },
+          {
+            "id": "q3",
+            "question": "对主请求做 Turn 后建议或推测调用（Fork Request）时，为什么不能在 `BuildForkedRequest` 返回后再把 `MaxTokens` 调小或调低 `Temperature` 来“省钱”？",
+            "options": [
+              "A. 这些请求参数本身参与 Cache 契约，修改它们会导致父请求的热前缀无法复用，反而把热调用变成总成本更高的冷调用",
+              "B. 因为 `MaxTokens` 调小会触发网络超时",
+              "C. 因为 Fork 请求不允许设置参数"
+            ],
+            "answer_index": 0,
+            "explanation": "必须从已 Dispatch 的真实请求 Artifact 原样 Fork 且只做追加，任何构建后微调都可能破坏缓存复用。"
+          },
+          {
+            "id": "q4",
+            "question": "当线上 Prompt Cache 命中率突然下滑，如何快速区分是“预期内的压缩重写”还是“非确定性序列化 Bug”导致的？",
+            "options": [
+              "A. 开启 `SHANNON_CACHE_DEBUG=1` 记录每次有意原地重写的 Action、Message Index 与旧/新 Hash；若无重写事件而前缀 Hash 仍在变化，即可锁定非确定性序列化问题",
+              "B. 直接把 `cache_source` 改成更长的 TTL",
+              "C. 用对象的 Deep Equal 单元测试重新跑一遍"
+            ],
+            "answer_index": 0,
+            "explanation": "带旧/新 Hash 的重写归因遥测能精准区分有意重写与隐蔽的字节漂移；Deep Equal 无法发现序列化顺序差异。"
+          }
+        ]
+      }
+    }
+  ]
+}

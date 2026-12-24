@@ -1,0 +1,175 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch28-computer-use",
+  "title": "第 28 章：Computer Use",
+  "tl_dr": "Computer Use 通过“截屏感知 → 多模态决策 → 键鼠执行 → 前后截图验证”循环让 Agent 突破 API 边界操作任意界面。生产落地必须做到三层解耦、归一化坐标校准、敏感区域打码、三道人工确认防线与 OPA 策略拦截，并通过混合 DOM/视觉方案控制每帧成本。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC28%E7%AB%A0-Computer-Use/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Computer Use", "Playwright", "多模态", "OPA"],
+  "reading_minutes": 13,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 9 · 前沿实践（Ch 27 - 33）",
+  "order": 28,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Computer Use 是突破无 API 系统（老旧 OA/ERP、桌面软件）的终极武器，也是最易失控的能力：生产环境必须以沙箱隔离、归一化坐标、人工确认点和 OPA 策略为前提。",
+        "takeaways": [
+          "与 Selenium/Playwright 脚本驱动不同，Computer Use 是视觉驱动，能适应界面改版并操作任意可见界面，但每帧调用多模态模型导致成本高约两个数量级",
+          "跨分辨率与 Retina DPI 缩放下极易出现坐标偏移：Agent 与执行层之间必须全程传递 0–1 归一化坐标，仅在执行层换算像素",
+          "安全控制不能只信模型自报 `needs_confirmation`：必须叠加危险关键词检测（delete/pay/submit）、密码输入拦截、截图前遮盖 `input[type=\"password\"]` 以及 OPA 策略（禁区比例、危险命令、域名白名单）",
+          "生产最优解是混合方案：稳定已知界面用传统 DOM 自动化，动态/未知界面用 Computer Use，关键不可逆操作一律人工确认"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Computer Use 三层架构与验证循环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Computer Use 感知-决策-执行-验证闭环与安全护栏",
+        "code": "flowchart TD\n  Env[\"沙箱浏览器/桌面<br/>(网络白名单 + 独立实例)\"] --> Cap[\"1. 截屏 + 遮盖密码框<br/>(input[type=password])\"]\n  Cap --> VLM[\"2. 多模态 LLM 决策<br/>(近 5 步历史 -> 归一化坐标 JSON)\"]\n  VLM --> OPA{\"3. OPA 策略检查<br/>禁区比例 / 危险命令 / 域名\"}\n  OPA -->|\"拒绝\"| Block[\"拦截并返回错误\"]\n  OPA -->|\"通过\"| Confirm{\"4. 人工确认检查<br/>needs_confirmation / 危险词 / 密码\"}\n  Confirm -->|\"需确认且拒绝\"| Skip[\"跳过操作\"]\n  Confirm -->|\"放行\"| Exec[\"5. 换算像素坐标并执行<br/>(click / type / scroll / wait)\"]\n  Exec --> Wait[\"6. 等待 networkidle + 0.5s 动画\"]\n  Wait --> Verify{\"7. 前后双图对比验证<br/>(最多重试 3 次)\"}\n  Verify -->|\"未达预期\"| VLM\n  Verify -->|\"成功或 done\"| Done[\"任务完成 / 返回 Orchestrator\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（28.1 - 28.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "28.1 - 28.2 能力分解、与传统自动化对比及三层解耦架构",
+            "summary": "Computer Use 组合了视觉理解、坐标定位、键鼠操作与状态验证四项能力，解决了企业老旧 OA/ERP、桌面软件、无 API 第三方网站的操作难题。生产系统应将其解耦为 Agent 层（大脑）、工具层（手脚）与沙箱层（护栏），并作为独立 Browser Agent 由 Orchestrator 通过 gRPC/HTTP 调度。",
+            "table": {
+              "headers": ["特性", "传统 DOM 自动化 (Selenium)", "Vision LLM + Playwright", "专用 Computer Use API"],
+              "rows": [
+                ["定位方式", "CSS / XPath 选择器", "通用多模态视觉坐标", "专门优化的视觉坐标"],
+                ["界面变化适应性", "界面一改脚本即失效", "自动视觉适应，无需改脚本", "自动视觉适应"],
+                ["适用范围", "仅限可访问 DOM 的网页", "任意可见界面（含桌面/Canvas）", "任意可见界面"],
+                ["成本", "极低（本地计算）", "高（每帧视觉模型调用）", "中"]
+              ]
+            }
+          },
+          {
+            "title": "28.3 - 28.4 多模态工具元数据、结构化输出与归一化坐标校准",
+            "summary": "多模态 Prompt 必须强制输出结构化 JSON，且显式包含 `confidence` 和 `needs_confirmation` 两个可被代码消费的元字段。为避免历史上下文无限膨胀，每轮仅传最近 5 步操作，并设硬上限（如 20 轮）。",
+            "table": {
+              "headers": ["工具", "rate_limit (/min)", "timeout_seconds", "dangerous", "cost_per_use"],
+              "rows": [
+                ["screenshot", "30", "5", "False", "$0.01 (视觉模型调用)"],
+                ["click", "60", "2", "True（不可逆副作用）", "$0.0"]
+              ]
+            },
+            "code": "# 归一化坐标 (0-1) 换算屏幕像素，彻底根治 Retina/DPI 缩放偏移\ndef to_screen(norm_x: float, norm_y: float) -> tuple[int, int]:\n    # scale 为 DPI 缩放系数，如 1920x1080 显示为 2880x1620 时为 1.5\n    x = int(norm_x * screen_width * scale)\n    y = int(norm_y * screen_height * scale)\n    return (x, y)\n\n# 视觉模型结构化输出契约\n{\n  \"observation\": \"当前屏幕状态描述\",\n  \"reasoning\": \"选择此操作的原因\",\n  \"action\": {\"type\": \"click|type|scroll|wait|done\", \"x\": 0.52, \"y\": 0.31},\n  \"confidence\": 0.9,\n  \"needs_confirmation\": false\n}",
+            "points": [
+              "Prompt 三条强制规则：遇登录页设 `needs_confirmation=true`；遇删除/提交/付款按钮设 `needs_confirmation=true`；位置没把握调低 `confidence`",
+              "执行后必须等待页面稳定：`wait_for_load_state(\"networkidle\")` 再加 0.5 秒等待动画结束，切忌点击后立刻截图"
+            ]
+          },
+          {
+            "title": "28.5 安全边界：三道人工确认防线 + OPA Deny-First 策略",
+            "summary": "Computer Use 面临误操作、截屏信息泄露、恶意网页 Prompt Injection、失控循环和越权访问五大风险。安全防线绝不能只依赖模型自觉，必须在外围加装规则检查与 OPA 策略。",
+            "table": {
+              "headers": ["OPA 策略规则类别", "检查目标", "典型拦截示例", "结果"],
+              "rows": [
+                ["危险区域", "点击位置（屏幕比例）", "系统托盘（右上角）、开始菜单（左下角）", "Deny"],
+                ["危险输入", "输入文本（不区分大小写）", "`sudo`、`rm -rf`、`format`、`DELETE FROM`、`DROP TABLE`", "Deny"],
+                ["域名白名单", "浏览器导航目标", "仅放行预设白名单域名", "Allow / 默认 Deny"]
+              ]
+            },
+            "points": [
+              "人工确认三条件（任一触发即暂停）：① 模型自报 `needs_confirmation=true`；② 点击周围文字含 delete/remove/submit/confirm/pay/purchase/send/email/logout；③ 输入内容像密码",
+              "后两条不信任模型：即便模型忘了给“付款”按钮标确认，也会被外围规则拦下",
+              "敏感信息打码必须内置在截图函数内部：用 Playwright 找到所有 `input[type=\"password\"]` 的 bounding box 并遮盖，确保任何代码路径都无法把明文密码截图发给 LLM API"
+            ]
+          },
+          {
+            "title": "28.6 - 28.9 前后双图验证、成本优化与四大工程深坑",
+            "summary": "单张截图只能反映当前状态，前后两张截图对比才能确认操作是否真正生效。每次操作最多重试 3 次，失败时由模型结合前后双图规划恢复动作（等更久、重定位、关弹窗、导回原 URL）。",
+            "code": "# 成本估算参考（15 步表单填写任务）\n# 每步截屏分析 (~2000 input + 200 output tokens): ~$0.01 (claude-sonnet)\n# 15 步分析 ($0.15) + 15 步验证 ($0.15) = ~$0.30 / task\n# 对比 Selenium 本地脚本: 几乎 $0\n\n# 坑 3 修复：严禁无退出条件的 while 循环\nfor attempt in range(3):\n    success = await execute_action()\n    if success:\n        break\n    if attempt == 2:\n        raise ComputerUseError(\"Max retries exceeded\")",
+            "points": [
+              "四大成本优化：减少截屏频率（连续输入完再截）、简单元素定位用小模型、界面无变化时缓存状态、合并多个简单动作批量决策",
+              "坑 1 坐标偏移：硬编码像素坐标在不同屏幕/DPI 必挂，必须用归一化坐标",
+              "坑 2 页面未加载完就截图：必须 `asyncio.sleep(0.5)` + `wait_for_load_state(\"networkidle\")`",
+              "坑 3 无限重试：所有循环和单步验证都必须设明确上限（如总循环 20 轮、单步重试 3 次）",
+              "坑 4 敏感信息泄露：截图离开本机前强制遮盖密码框区域"
+            ],
+            "tip": "实际生产强烈推荐混合方案：稳定不变的界面走 DOM 自动化降本提速，动态或老旧无 DOM 界面走 Computer Use，关键写操作一律人工确认。",
+            "links": [
+              {
+                "label": "【必读】config/models.yaml（multimodal_models 配置）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/config/models.yaml",
+                "note": "查看支持视觉理解的多模态模型能力清单"
+              },
+              {
+                "label": "【选读】tools/builtin/file_ops.py（危险工具标记参考）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/tools/builtin/file_ops.py",
+                "note": "参考 dangerous=True 与 requires_auth=True 的工具安全元数据模式"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么 Computer Use 系统中 Agent 层与执行层之间应当统一使用 0–1 的归一化坐标，而不是直接传递像素坐标？",
+            "options": [
+              "A. 因为 Playwright 只支持浮点数输入",
+              "B. 不同设备的分辨率和 Retina DPI 缩放比例不同，归一化坐标让模型与 OPA 禁区规则与分辨率解耦，仅在执行层按 `screen * scale` 换算像素",
+              "C. 归一化坐标可以减少图片压缩体积"
+            ],
+            "answer_index": 1,
+            "explanation": "直接传像素坐标在 Retina 显示器（如 1920x1080 映射到 2880x1620）下会严重偏移；归一化坐标同时适用于模型决策与 OPA 屏幕禁区规则。"
+          },
+          {
+            "id": "q2",
+            "question": "在视觉验证循环中，为什么需要对比“操作前”和“操作后”两张截图，而不是只看操作后的一张截图？",
+            "options": [
+              "A. 单张截图只能说明当前界面状态，只有对比前后两张图才能判断操作是否真的带来了预期变化（如是否点击偏移或弹窗遮挡）",
+              "B. 多模态模型一次必须接收两张图片否则报错",
+              "C. 两张截图可以自动绕过验证码"
+            ],
+            "answer_index": 0,
+            "explanation": "前后双图对比是检测“元素未加载/点击无响应/页面跳转异常”并规划恢复动作的关键依据。"
+          },
+          {
+            "id": "q3",
+            "question": "如何从架构上杜绝 Computer Use 截图把用户密码明文发送给云端 LLM API？",
+            "options": [
+              "A. 在 Prompt 里要求模型“看到密码请自动忘记”",
+              "B. 在截图函数内部自动定位所有 `input[type=\"password\"]` 的 bounding box 并打码遮盖，确保任何路径都无法发出未遮盖截图",
+              "C. 关闭 HTTPS 加密"
+            ],
+            "answer_index": 1,
+            "explanation": "将脱敏逻辑下沉到截图工具内部，使安全成为不可绕过的架构约束，而非依赖模型自觉。"
+          },
+          {
+            "id": "q4",
+            "question": "针对一个 15 步表单填写任务，每步都截屏分析并验证导致成本高达 $0.30/次，以下哪项不是有效的成本优化手段？",
+            "options": [
+              "A. 连续文本输入合并执行，减少中间截屏频率",
+              "B. 稳定已知的界面改用传统 DOM 自动化，仅变化界面用视觉模型",
+              "C. 移除所有最大迭代上限和人工确认，让模型自由探索"
+            ],
+            "answer_index": 2,
+            "explanation": "移除迭代上限和人工确认不仅不能降本，反而会导致失控循环与高危误操作风险。"
+          }
+        ]
+      }
+    }
+  ]
+}

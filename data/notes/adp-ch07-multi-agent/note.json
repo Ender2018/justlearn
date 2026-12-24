@@ -1,0 +1,173 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch07-multi-agent",
+  "title": "第 7 章：多智能体协作（Multi-Agent Collaboration）",
+  "tl_dr": "当复杂多领域任务超出单体智能体的技能与工具边界，多智能体协作通过任务分解、专才分工与标准化通信协议实现协同增效：系统梳理 6 种协作范式与 6 种通信拓扑，并提供 CrewAI 顺序团队及 Google ADK 层次/循环/顺序/并行/Agent-as-a-Tool 五大实战代码。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%207_%20Multi-Agent%20Collaboration",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["AI Agent", "设计模式", "Multi-Agent", "CrewAI", "Google ADK"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 1 · 核心编排模式（Ch 01 - 07）",
+  "order": 7,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "多智能体协作的威力不只来自“分工”，更取决于智能体间的通信协议、共享本体（Shared Ontology）与拓扑编排，让集体智能超越任何单体上限。",
+        "takeaways": [
+          "六大协作形态：顺序交接（Sequential Handoffs）、并行处理（Parallel）、辩论与共识（Debate & Consensus）、层次委托（Hierarchical）、专家团队（Expert Teams）与批评者-审查者（Critic-Reviewer，显著降幻觉提合规性）",
+          "六种通信拓扑演进：Single Agent → Network（P2P 去中心化）→ Supervisor（中心枢纽，有单点瓶颈风险）→ Supervisor as a Tool（提供指导/工具而不强控）→ Hierarchical（多层监督可扩展）→ Custom（领域定制混合架构）",
+          "CrewAI 实战要点：通过 `Task(..., context=[research_task])` 与 `Process.sequential` 将研究员与技术作家的上下文无损串联，支持无缝接入 Gemini 2.0 Flash",
+          "Google ADK 五大原语全覆盖：父子 `sub_agents` 层次委派、`LoopAgent` + `EventActions(escalate=True)` 条件循环、`SequentialAgent` + `output_key` 状态接力、`ParallelAgent` 并发采集，以及 `AgentTool` 将专家智能体封装为普通工具"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "多智能体通信拓扑与 ADK 编排原语",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "六大通信拓扑光谱与 Google ADK 五类核心编排原语映射",
+        "code": "flowchart TD\n  Goal[\"复杂多领域目标\"] --> Topo{\"选择协作拓扑与编排原语\"}\n  Topo -->|\"线性接力\"| Seq[\"SequentialAgent / CrewAI Sequential<br/>Step1(output_key) → session.state → Step2\"]\n  Topo -->|\"并发加速\"| Par[\"ParallelAgent<br/>WeatherFetcher || NewsFetcher → final_state\"]\n  Topo -->|\"迭代收敛\"| Loop[\"LoopAgent (max_iterations)<br/>ProcessingStep ↔ ConditionChecker(escalate=True)\"]\n  Topo -->|\"层次委派 (Supervisor / Hierarchical)\"| Hier[\"Coordinator (LlmAgent)<br/>sub_agents: Greeter + Custom BaseAgent\"]\n  Topo -->|\"能力封装 (Supervisor as a Tool)\"| Tool[\"Artist LlmAgent → AgentTool(ImageGen)<br/>将专家智能体封装为函数工具\"]\n  Topo -->|\"去中心化 / 混合\"| Net[\"Network (P2P) / Debate & Consensus / Critic-Reviewer\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（拓扑 · CrewAI · ADK · 速览）",
+      "payload": {
+        "items": [
+          {
+            "title": "7.1 六种协作形式与七大真实业务用例",
+            "summary": "多智能体系统由三大基石构成：清晰界定的角色与职责、标准化信息交换通道、以及指导协作的任务流/交互协议。其核心收益是模块化、可扩展性与容错性（单点故障不致全局瘫痪）。",
+            "points": [
+              "顺序交接（Sequential Handoffs）：前序智能体完成后将输出交给下一棒（如客服一线升级至计费/技术专家）",
+              "并行处理（Parallel Processing）：多智能体同时攻克问题不同切面，最后汇聚结果（如金融分析并行拉行情、算情绪、做技术分析）",
+              "辩论与共识（Debate & Consensus）：不同视角与信息源的智能体互相质询评估方案，收敛到更稳健决策",
+              "层次结构与专家团队：管理者按工具集动态派活（避免单 Agent 挂载过多工具），或由研究员/作家/编辑等专才组成流水线",
+              "批评者-审查者（Critic-Reviewer）：第二组智能体从合规、安全、逻辑正确性与道德对齐维度严审初稿并驱动修订，特别适合代码生成与研究写作",
+              "七大核心业务领域：复杂研究分析、软件开发（需求→编码→测试→文档）、创意营销活动、金融市场分析、客户支持分级升级、供应链节点协同优化、以及网络故障定位与自愈（结合传统 ML 与生成式 AI）"
+            ]
+          },
+          {
+            "title": "7.2 六种通信拓扑模型横向对比（Single → Custom）",
+            "summary": "选择合适的通信与相互关系模型是多智能体架构最关键的设计决策，需在任务复杂度、自主程度、鲁棒性与通信开销之间权衡。",
+            "table": {
+              "headers": ["拓扑模型", "交互机制", "核心优势", "主要挑战 / 适用边界"],
+              "rows": [
+                ["1. Single Agent", "独立自治，无外部智能体通信", "实现与管理最简单", "能力受限于单体技能与工具上限"],
+                ["2. Network (P2P)", "去中心化点对点直接共享信息与任务", "高弹性，单点故障不瘫痪全局", "大规模非结构化网络下通信开销大、决策难一致"],
+                ["3. Supervisor", "中心监督者负责分配、协调与冲突解决", "权限清晰，易于集中管理控制", "存在单点故障，任务量大时监督者易成瓶颈"],
+                ["4. Supervisor as a Tool", "监督者提供分析/资源/工具指导，不强行发号施令", "复用高层能力同时保留下属自主权", "需要清晰的接口边界避免职责模糊"],
+                ["5. Hierarchical", "多层监督者逐级管理底层操作智能体", "高度可扩展，适合可逐层拆解的复杂问题", "层级过深会增加延迟与上下文传递损耗"],
+                ["6. Custom", "结合上述模型的混合架构或全新协议", "极致灵活，可针对特定性能指标定制", "需要深厚的协议、协调与涌现行为设计功底"]
+              ]
+            }
+          },
+          {
+            "title": "7.3 实战代码（一）：CrewAI 双角色顺序协作团队",
+            "summary": "原书用 CrewAI 演示“高级研究分析师 + 技术内容作家”的经典双人协作流：通过 `context=[research_task]` 显式建立任务数据依赖，以 `Process.sequential` 顺序驱动 `gemini-2.0-flash` 生成博客文章。",
+            "code": "from crewai import Agent, Task, Crew, Process\nfrom langchain_google_genai import ChatGoogleGenerativeAI\n\nllm = ChatGoogleGenerativeAI(model=\"gemini-2.0-flash\")\n\nresearcher = Agent(\n    role=\"Senior Research Analyst\",\n    goal=\"Find and summarize the latest trends in AI.\",\n    backstory=\"Experienced analyst with a knack for synthesizing key trends.\",\n    verbose=True, allow_delegation=False,\n)\nwriter = Agent(\n    role=\"Technical Content Writer\",\n    goal=\"Write a clear and engaging blog post based on research findings.\",\n    backstory=\"Skilled writer translating complex tech topics into accessible prose.\",\n    verbose=True, allow_delegation=False,\n)\n\nresearch_task = Task(\n    description=\"Research the top 3 emerging trends in AI in 2024-2025.\",\n    expected_output=\"A detailed summary of the top 3 AI trends with sources.\",\n    agent=researcher,\n)\nwriting_task = Task(\n    description=\"Write a 500-word blog post based on the research findings.\",\n    expected_output=\"A complete 500-word blog post about the latest AI trends.\",\n    agent=writer,\n    context=[research_task],  # 显式声明依赖前序任务输出\n)\n\nblog_creation_crew = Crew(\n    agents=[researcher, writer],\n    tasks=[research_task, writing_task],\n    process=Process.sequential,\n    llm=llm,\n    verbose=2,\n)\nresult = blog_creation_crew.kickoff()",
+            "tip": "在 CrewAI 中，如果只写顺序 `tasks` 列表而漏掉 `context=[research_task]`，下游任务在复杂链条中容易丢失精确的前序依赖上下文；显式绑定 `context` 是工程最佳实践。"
+          },
+          {
+            "title": "7.4 实战代码（二）：Google ADK 五大编排原语精粹",
+            "summary": "原书用 5 段递进代码完整展示了 Google ADK 如何工程化落地多智能体：层次委派（`LlmAgent` + 自定义 `BaseAgent`）、条件循环（`LoopAgent`）、线性管道（`SequentialAgent`）、并发采集（`ParallelAgent`）与智能体工具化（`AgentTool`）。",
+            "code": "from typing import AsyncGenerator\nfrom google.adk.agents import (\n    LlmAgent, BaseAgent, LoopAgent, SequentialAgent, ParallelAgent, Agent\n)\nfrom google.adk.events import Event, EventActions\nfrom google.adk.agents.invocation_context import InvocationContext\nfrom google.adk.tools import agent_tool\n\n# 1. 自定义非 LLM 智能体（继承 BaseAgent）与层次委派（sub_agents）\nclass ConditionChecker(BaseAgent):\n    name: str = \"ConditionChecker\"\n    async def _run_async_impl(self, context: InvocationContext) -> AsyncGenerator[Event, None]:\n        if context.session.state.get(\"status\") == \"completed\":\n            yield Event(author=self.name, actions=EventActions(escalate=True))  # 触发终止循环\n        else:\n            yield Event(author=self.name, content=\"Continue loop.\")\n\n# 2. LoopAgent：迭代执行直到 ConditionChecker escalate 或达 max_iterations\npoller = LoopAgent(name=\"StatusPoller\", max_iterations=10, sub_agents=[process_step, ConditionChecker()])\n\n# 3. SequentialAgent：通过 output_key 自动写入 session.state 实现接力\nstep1 = Agent(name=\"Step1_Fetch\", output_key=\"data\")\nstep2 = Agent(name=\"Step2_Process\", instruction=\"Analyze state['data'] and summarize.\")\npipeline = SequentialAgent(name=\"MyPipeline\", sub_agents=[step1, step2])\n\n# 4. ParallelAgent：并发运行多个采集智能体，结果汇聚到 session.state\ndata_gatherer = ParallelAgent(name=\"data_gatherer\", sub_agents=[weather_fetcher, news_fetcher])\n\n# 5. Agent as a Tool：用 AgentTool 包装专家智能体，供父级 LlmAgent 像调用函数一样触发\nimage_tool = agent_tool.AgentTool(\n    agent=image_generator_agent,\n    description=\"Use this tool to generate an image from a descriptive prompt.\",\n)\nartist_agent = LlmAgent(name=\"Artist\", model=\"gemini-2.0-flash\", tools=[image_tool])",
+            "points": [
+              "父子关系自动绑定：在 `LlmAgent(sub_agents=[greeter, task_doer])` 初始化后，ADK 自动建立 `greeter.parent_agent == coordinator` 关系",
+              "混合确定性与智能体：无需 LLM 的状态检查或确定性任务可直接继承 `BaseAgent` 重写 `_run_async_impl`，零 Token 消耗",
+              "`AgentTool` vs `sub_agents`：委托整个对话控制权给子智能体用 `sub_agents`；父智能体只需把子智能体当成黑盒能力调用并拿回结果（如生图）则用 `AgentTool`"
+            ]
+          },
+          {
+            "title": "7.5 At a Glance 架构法则、工程坑与原书参考文献",
+            "summary": "总结多智能体协作的适用边界、关键工程陷阱以及原书推荐的综述与实践参考资料。",
+            "points": [
+              "What（问题背景）：单体 LLM 智能体面对跨领域复杂任务时缺乏多样化专业技能与工具隔离能力，易形成性能与扩展瓶颈",
+              "Why（解决方案）：通过任务分解 + 角色专精 + 标准化通信协议与编排模型（顺序/并行/层次/辩论/审查），产生超越单体的协同效应",
+              "Rule of Thumb（实践建议）：当任务可自然拆解为需要不同专长/工具集的子任务，或能从并发处理、多阶段审核（Critic-Reviewer）中获益时采用多智能体",
+              "常见工程坑：缺乏共享本体导致跨 Agent 字段语义错位；单层 Supervisor 挂载过多下属形成瓶颈；`LoopAgent` 忘记设置 `max_iterations` 或漏写 `escalate=True` 导致死循环"
+            ],
+            "links": [
+              {
+                "label": "Multi-Agent Collaboration Mechanisms: A Survey of LLMs (arXiv:2501.06322)",
+                "url": "https://arxiv.org/abs/2501.06322",
+                "note": "大语言模型多智能体协作机制系统性学术综述"
+              },
+              {
+                "label": "Multi-Agent System — The Power of Collaboration",
+                "url": "https://aravindakumar.medium.com/introducing-multi-agent-frameworks-the-power-of-collaboration-e9db31bba1b6",
+                "note": "多智能体框架与协作威力入门解读"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Google ADK 中，`LoopAgent` 内部的自定义检查智能体 `ConditionChecker` 如何优雅地通知循环提前终止？",
+            "options": [
+              "A. 在 `_run_async_impl` 中直接调用 `sys.exit(0)` 退出进程",
+              "B. 检查 `context.session.state` 满足条件后，yield 一个带有 `EventActions(escalate=True)` 的 `Event`",
+              "C. 修改 `LoopAgent.max_iterations = 0`",
+              "D. 抛出 `RuntimeError` 让 Runner 捕获"
+            ],
+            "answer_index": 1,
+            "explanation": "Google ADK 的 `LoopAgent` 通过监听子智能体返回的 `Event(actions=EventActions(escalate=True))` 信号来终止迭代，同时以 `max_iterations` 作为兜底上限。"
+          },
+          {
+            "id": "q2",
+            "question": "对比“Supervisor”模型与“Network（P2P）”模型，以下哪项关于二者优缺点的描述是正确的？",
+            "options": [
+              "A. Supervisor 无单点故障，而 Network 存在严重中心节点瓶颈",
+              "B. Supervisor 权限与协调清晰但易成单点故障与瓶颈；Network 抗单点故障弹性高，但大规模下通信开销大且难以维持全局决策一致",
+              "C. Network 只能用于单个智能体场景",
+              "D. Supervisor 不能用于任务分配与冲突解决"
+            ],
+            "answer_index": 1,
+            "explanation": "中心化 Supervisor 简化了管理但引入单点故障和吞吐瓶颈；去中心化 Network 提升了局部容错弹性，但通信与一致性治理难度随规模陡增。"
+          },
+          {
+            "id": "q3",
+            "question": "在 Google ADK 中，什么时候应该使用 `AgentTool`（Agent as a Tool）而不是单纯的 `SequentialAgent`？",
+            "options": [
+              "A. 当父级协调智能体需要自主推理构造参数、按需把另一个专家智能体当作“函数工具”调用并取回结果继续推理时",
+              "B. 当只需要两个步骤按固定顺序 A → B 执行时",
+              "C. 当需要并发抓取天气和新闻两个独立数据源时",
+              "D. 当智能体不需要任何大模型参与时"
+            ],
+            "answer_index": 0,
+            "explanation": "`AgentTool` 将下层专家智能体封装为标准工具供上层 `LlmAgent` 动态调用（如 Artist 构思 Prompt 后调用 ImageGen 工具）；固定线性流程用 `SequentialAgent`，并发采集用 `ParallelAgent`。"
+          },
+          {
+            "id": "q4",
+            "question": "在代码生成、合规审计和研究报告撰写场景中，哪种多智能体协作模式最能有效降低幻觉并保证输出符合政策与质量标准？",
+            "options": [
+              "A. 仅使用 Single Agent 单轮生成",
+              "B. Critic-Reviewer（批评者-审查者）模式：由独立审查智能体从正确性、安全性、合规性维度评估初稿并驱动修订",
+              "C. Parallel Processing 并发生成 5 份后随机挑一份",
+              "D. 关闭所有智能体间的通信渠道"
+            ],
+            "answer_index": 1,
+            "explanation": "原书特别强调 Critic-Reviewer 模式通过独立审查组评估政策、安全、逻辑与道德一致性并反馈修订，能显著降低幻觉与错误率。"
+          }
+        ]
+      }
+    }
+  ]
+}

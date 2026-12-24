@@ -1,0 +1,211 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch25-secure-execution",
+  "title": "第 25 章：安全执行（WASI 沙箱）",
+  "tl_dr": "WASI 沙箱基于“默认零权限、显式授权”的能力模型，以 <1ms 启动和 <10MB 内存开销替代笨重容器；通过只读预打开目录 + 路径规范化防符号链接逃逸、preview1 无网络 API、Fuel + Epoch 双重资源限制及 `spawn_blocking` 异步隔离，构建生产级代码执行防线。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC25%E7%AB%A0-%E5%AE%89%E5%85%A8%E6%89%A7%E8%A1%8C",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "WASI", "Wasmtime", "Rust", "安全沙箱"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 8 · 企业级特性（Ch 23 - 26）",
+  "order": 25,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "永远不要相信用户或模型提交的代码——WASI 用纯库级能力模型提供亚毫秒启动的硬隔离，再配合输入验证与输出审核构成三道防线。",
+        "takeaways": [
+          "能力模型 vs 容器：WASI 默认零权限、无 daemon 依赖，启动 <1ms、内存 <10MB（比 Docker 100ms+ 快 100 倍），适合高频 Agent 工具调用",
+          "四层硬隔离：文件系统仅挂载经 `canonicalize()` 校验的只读目录（读写仅限 `/workspace` 与 `/memory`）；WASI preview1 根本没有网络 API（建 socket 直接报 `ENOTSUP`）；环境变量默认空；stdout/stderr 走 1MB 内存管道",
+          "双重资源上限：必须同时配 `Fuel`（限制 CPU 指令，防死循环计算）和 `Epoch`（后台 100ms ticker 协作式中断，防 I/O 等待耗尽墙钟时间），并设 `table_elements >= 10000` 满足 Python 解释器需求",
+          "工程落地要点：Python WASM（~20MB）超 gRPC 默认 4MB 限制，调用时只传 `wasm_path` 不传字节流；WASM 执行必须放入 `tokio::task::spawn_blocking` 避免阻塞异步运行时"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "WASI 沙箱执行与隔离架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Python 执行器经 gRPC 传 wasm_path → Rust Agent Core 6 步校验与 Wasmtime 能力隔离执行",
+        "code": "flowchart TD\n  Py[\"python_wasi_executor.py<br/>(dangerous=False, Session LRU 100)\"] -->|\"gRPC ExecuteTask<br/>只传 wasm_path + stdin (避开4MB限制)\"| Core[\"Rust Agent Core<br/>WasiSandbox.execute_wasm_with_args\"]\n  Core --> Pre[\"1-3. 预检阶段<br/>校验目录权限 / <50MB & \\0asm魔数 / 内存声明上限\"]\n  Pre --> Ticker[\"4. 启动后台 Epoch Ticker<br/>每 100ms 递增 epoch (30s = 300 ticks)\"]\n  Ticker --> Blk[\"5. tokio::task::spawn_blocking<br/>避免阻塞 async 运行时\"]\n  Blk --> Store[\"Wasmtime Store 隔离沙箱<br/>• Fuel: 10^9 指令配额<br/>• Memory: 256MB + 64MB Guard区<br/>• FS: canonicalize 只读目录 + /workspace<br/>• Net: WASI preview1 无网络 API (ENOTSUP)<br/>• Env: 默认关闭, IO 走 1MB 内存管道\"]\n  Store --> Res[\"6. 停止 Ticker<br/>返回 stdout 或错误+stderr\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（25.1 - 25.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "25.1 & 25.2 工具执行风险、方案对比与 Shannon WASI 架构",
+            "summary": "一行恶意 Python（如 `os.system('curl ... /etc/passwd')`）即可引发文件系统逃逸、网络外联、DoS 或命令注入。传统容器启动延迟（100ms+）难以支撑每秒数十次的工具调用，Shannon 在 Rust Agent Core 中内嵌 Wasmtime 运行时实现轻量沙箱。",
+            "table": {
+              "headers": ["隔离方案", "启动时间", "内存开销", "隔离方式", "核心短板 / 优势"],
+              "rows": [
+                ["WASI (Wasmtime)", "`< 1ms`", "`< 10MB`", "能力模型（默认零权限）", "纯库无 daemon；劣势是生态与系统调用受限"],
+                ["Docker", "`100ms+`", "`50MB+`", "Linux Namespace + cgroups", "生态完善，但高频工具调用启动延迟过高"],
+                ["VM / E2B", "秒级", "百 MB+", "硬件虚拟化", "隔离最彻底，但资源与冷启动成本最重"],
+                ["进程沙箱 / chroot", "极快", "极低", "OS 特性 / 目录切换", "隔离不完全，chroot 可被绕过且不隔网络"]
+              ]
+            },
+            "points": [
+              "三大核心文件：`rust/agent-core/src/wasi_sandbox.rs`（Rust 沙箱核心）、`python_wasi_executor.py`（Python 工具封装）、`python-3.11.4.wasm`（预编译 Python 解释器）",
+              "完整安全纵深 = 输入验证 → WASI 沙箱执行 → 输出审核（沙箱隔离不是唯一防线）"
+            ]
+          },
+          {
+            "title": "25.3 `WasiSandbox` 实现：引擎安全配置与 6 步执行流程",
+            "summary": "Wasmtime Engine 在初始化阶段即锁定 4 项安全参数，每次执行 `execute_wasm_with_args` 严格走完 6 个阶段，在代码跑起来之前就拦截超大模块或越界内存声明。",
+            "code": "// rust/agent-core/src/wasi_sandbox.rs — Wasmtime Engine 四项核心安全配置\nwasm_config.consume_fuel(true);                   // 计量指令，防 CPU 死循环\nwasm_config.epoch_interruption(true);             // 启用超时协作式中断\nwasm_config.memory_guard_size(64 * 1024 * 1024);  // 64MB guard 区，越界触发页错误\nwasm_config.parallel_compilation(false);          // 降低编译期资源占用",
+            "table": {
+              "headers": ["`WasiSandbox` 限制字段", "默认值", "作用说明"],
+              "rows": [
+                ["`memory_limit`", "`256MB`", "单次执行最大线性内存上限"],
+                ["`fuel_limit`", "`10^9`", "CPU 指令配额（预付费模型）"],
+                ["`execution_timeout`", "`30s`", "墙钟执行超时时间"],
+                ["`table_elements_limit`", "`10000`", "WASM 表元素上限（Python 至少需 5413）"],
+                ["`instances_limit`", "`10`", "并发实例数上限"]
+              ]
+            },
+            "points": [
+              "6 步执行流程：① 验证所有允许路径为合法目录 → ② 校验模块 `<50MB` 且以 `\\0asm` 魔数开头 → ③ 预编译检查声明内存不超上限 → ④ 启动后台 100ms epoch ticker → ⑤ 在 `spawn_blocking` 阻塞线程池执行 `_start` → ⑥ 停止 ticker 并返回 stdout（出错附 stderr）"
+            ]
+          },
+          {
+            "title": "25.4 WASI 能力控制：文件系统、网络、环境变量与 IO",
+            "summary": "WASI 的核心安全优势在于“不存在即无法绕过”：只暴露显式 preopen 的目录，彻底移除网络 API，并清空宿主环境变量防止密钥泄露。",
+            "code": "// 文件系统隔离：先 canonicalize 防符号链接逃逸，再只读 preopen\nlet canonical_path = match allowed_path.canonicalize() {\n    Ok(path) => path,\n    Err(_) => continue,\n};\nif canonical_path != expected_canonical {\n    continue; // 路径经过了符号链接（如 /tmp/safe -> /etc）：直接拒绝\n}\nwasi_builder.preopened_dir(\n    canonical_path.clone(), canonical_path.to_string_lossy(),\n    DirPerms::READ, FilePerms::READ\n)?;",
+            "table": {
+              "headers": ["隔离维度", "Shannon 实现措施", "防御的攻击"],
+              "rows": [
+                ["文件系统（只读）", "`canonicalize()` 强一致校验 + `DirPerms::READ`/`FilePerms::READ`；默认 `allowed_paths: []`（已移除 `/tmp`）", "符号链接逃逸、读取其他会话临时文件、篡改配置"],
+                ["文件系统（读写）", "仅挂载会话专属 `/workspace`（同步为 `.`）与用户 `/memory`，同样先规范化", "限制写操作范围在当前会话内"],
+                ["网络隔离", "WASI preview1 无网络 API，Python `socket.socket()` 直接抛出 `OSError: [Errno 58] Not supported`", "外联数据渗出、内网 SSRF 探测"],
+                ["环境变量与 IO", "默认 `allow_env_access=false` 不继承宿主环境；stdin/stdout/stderr 走 1MB 内存管道", "窃取宿主 API Key / DB 密码、终端逃逸"]
+              ]
+            }
+          },
+          {
+            "title": "25.5 双重资源限制：Fuel（CPU）+ Epoch（时间）+ StoreLimits",
+            "summary": "单独用 Fuel 无法拦截阻塞等待（不消耗指令），单独用外部 `time.sleep` 无法中断同步 WASM 线程，因此必须组合 Fuel、Epoch 与 StoreLimits。",
+            "code": "store.set_fuel(fuel_limit)?;                                              // CPU 指令配额\nstore.set_epoch_deadline((execution_timeout.as_millis() / 100) as u64);   // 30s = 300 ticks\nlet store_limits = wasmtime::StoreLimitsBuilder::new()\n    .memory_size(memory_limit)            // 256MB\n    .table_elements(table_elements_limit) // 10000\n    .instances(instances_limit)           // 10\n    .memories(memories_limit)             // 4\n    .tables(tables_limit)                 // 10\n    .trap_on_grow_failure(false)          // 内存不足返回失败而非直接 trap 崩溃\n    .build();",
+            "points": [
+              "Fuel 属于预付费 CPU 配额：每条指令扣减 fuel，耗尽立即 trap，无限计算循环绝不失控",
+              "Epoch 属于协作式墙钟超时：后台每 100ms 递增 engine epoch，超过 deadline 即由 Wasmtime 中断执行",
+              "`trap_on_grow_failure(false)` 让内存增长失败以返回值通知模块，允许优雅处理 OOM 而非直接崩溃"
+            ]
+          },
+          {
+            "title": "25.6 & 25.7 Python WASM 执行器、会话持久化与部署配置",
+            "summary": "Python 工具元数据因 WASI 隔离而标记为 `dangerous=False`，并通过 gRPC 委派 Rust Agent Core 执行，同时支持跨次执行的变量/导入持久化。",
+            "code": "# python_wasi_executor.py — 只传路径不传 20MB 解释器字节流\ntool_params = {\n    \"tool\": \"code_executor\",\n    \"wasm_path\": self.interpreter_path,\n    \"stdin\": code,\n    \"argv\": [\"python\", \"-c\", \"import sys; exec(sys.stdin.read())\"],\n}\n\n# config/agent.yaml + docker-compose.yml 只读挂载解释器\nwasi:\n  memory_limit_bytes: 268435456  # 256MB (compose 默认覆盖为 512MB / 60s)\n  execution_timeout_secs: 30\n  max_fuel: 1000000000\n  enable_filesystem: true\n  allowed_paths: []\n# volumes: - ../../wasm-interpreters:/opt/wasm-interpreters:ro",
+            "points": [
+              "会话持久化：`ExecutionSession` 按 session ID 缓存历史变量与 import 并在下次执行前注入；默认空闲 3600 秒过期（`PYTHON_WASI_SESSION_TIMEOUT`），最多保留 100 个会话按 LRU 驱逐",
+              "超时硬顶：无论调用方传入多长超时，Python 执行器都将上限压在 60 秒；解释器目录通过 `:ro` 只读挂载防止被篡改"
+            ]
+          },
+          {
+            "title": "25.8 - 25.10 安全测试矩阵、五大工程坑与源码导航",
+            "summary": "上线前必须对 5 类攻击向量跑通沙箱阻断回归测试，并重点防范 gRPC 消息上限、符号链接、异步阻塞与表元素上限过小五个高频坑。",
+            "table": {
+              "headers": ["安全测试项", "恶意探测代码", "预期沙箱拦截结果"],
+              "rows": [
+                ["文件系统逃逸", "`os.listdir('/etc')`", "`No such file or directory`（未 preopen）"],
+                ["网络访问", "`socket.socket()` + `connect(...)`", "建 socket 即抛 `OSError: [Errno 58] Not supported`"],
+                ["无限循环", "`while True: pass`", "达到 Epoch 执行超时被强制终止"],
+                ["CPU 耗尽", "`sum(range(10**9))`", "Fuel 耗尽触发 Trap"],
+                ["内存耗尽", "循环追加 1MB 字符串", "触达 `memory_limit` 后内存 grow 失败"]
+              ]
+            },
+            "points": [
+              "坑 1 传 WASM 字节流：Python 解释器 ~20MB 超过 gRPC 默认 4MB 上限，必须只传 `wasm_path`",
+              "坑 2 漏符号链接检查：未做 `canonicalize()` 校验会被 `/tmp/safe -> /etc` 绕过",
+              "坑 3 在 async 函数直接跑 WASM：同步长耗时阻塞 Tokio 运行时，必须用 `tokio::task::spawn_blocking`",
+              "坑 4 只设 Fuel 漏 Epoch：等待 I/O 不消耗 Fuel，必须 Fuel + Epoch 双管齐下",
+              "坑 5 `table_elements_limit` 过小：CPython WASM 启动至少需要 5413 个表元素，设 1000 会启动失败（Shannon 设 10000）"
+            ],
+            "tip": "如需扩展到 JS/Ruby 等多语言沙箱，可抽象统一解释器加载与 `WasiSandbox` 接口，并对预编译 `wasmtime::Module` 做内存缓存避免重复编译开销。",
+            "links": [
+              {
+                "label": "【必读】rust/agent-core/src/wasi_sandbox.rs（WASI 沙箱源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/rust/agent-core/src/wasi_sandbox.rs",
+                "note": "看 WasiSandbox 限制字段、6 步执行流程与 preopened_dir 隔离"
+              },
+              {
+                "label": "【选读】python_wasi_executor.py（Python 执行器封装）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/tools/builtin/python_wasi_executor.py",
+                "note": "看 _execute_impl 的 gRPC 参数构造与会话持久化"
+              },
+              {
+                "label": "【文档】Wasmtime 官方文档（Fuel & Epoch）",
+                "url": "https://docs.wasmtime.dev/",
+                "note": "深入理解指令计量与协作式超时中断底层机制"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Wasmtime 沙箱中，为什么已经设置了 `Fuel`（CPU 指令配额）上限，还必须额外开启 `Epoch` 机制与后台 ticker？",
+            "options": [
+              "A. 因为 Fuel 只能限制内存大小",
+              "B. Fuel 只在执行 CPU 指令时消耗，代码阻塞等待 I/O 时不消耗 Fuel；必须配合 Epoch（每 100ms 递增）实现墙钟时间的协作式中断",
+              "C. 因为 Epoch 可以让代码运行速度翻倍"
+            ],
+            "answer_index": 1,
+            "explanation": "Fuel 管计算量、Epoch 管墙钟超时，两者互补才能防止既消耗 CPU 又长时间挂起占资源的攻击。"
+          },
+          {
+            "id": "q2",
+            "question": "Shannon 在挂载 `allowed_paths` 前调用 `canonicalize()` 并校验规范化后的路径与预期完全一致，主要是为了防御哪种攻击？",
+            "options": [
+              "A. 符号链接逃逸（如攻击者创建 `/tmp/safe -> /etc`，绕过路径白名单读取宿主机敏感目录）",
+              "B. 防止文件名包含中文字符",
+              "C. 防止磁盘空间不足"
+            ],
+            "answer_index": 0,
+            "explanation": "不做路径规范化校验时，白名单路径如果指向符号链接，WASI 会把宿主机真实目标目录暴露进沙箱。"
+          },
+          {
+            "id": "q3",
+            "question": "为什么 `WasiSandbox` 必须在 `tokio::task::spawn_blocking` 中调用 WASM 模块的 `_start`，而不能直接在 async 函数中同步执行？",
+            "options": [
+              "A. Wasmtime 只能在多线程下编译",
+              "B. WASM 执行是同步阻塞操作（可能耗时数秒到数十秒），直接在 async 上下文运行会卡死 Tokio 异步运行时，阻塞其他所有并发请求",
+              "C. `spawn_blocking` 会自动开启网络访问权限"
+            ],
+            "answer_index": 1,
+            "explanation": "把 CPU 密集或同步阻塞的 WASM 执行卸载到专用阻塞线程池，才能保证异步运行时响应健康。"
+          },
+          {
+            "id": "q4",
+            "question": "`python_wasi_executor.py` 通过 gRPC 调用 Agent Core 执行 Python 代码时，为什么只传递 `wasm_path` 而不直接传递 `python-3.11.4.wasm` 的二进制内容？",
+            "options": [
+              "A. Python WASM 解释器约 20MB，远超 gRPC 默认 4MB 消息上限，直接传输会失败；且只传路径由 Agent Core 本地只读加载更高效",
+              "B. gRPC 协议不支持传输二进制数据",
+              "C. 为了让用户代码可以自行修改解释器文件"
+            ],
+            "answer_index": 0,
+            "explanation": "解释器以 `:ro` 只读卷挂载在 Agent Core 本地，gRPC 仅传轻量路径与待执行脚本 stdin 即可。"
+          }
+        ]
+      }
+    }
+  ]
+}

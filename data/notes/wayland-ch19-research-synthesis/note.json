@@ -1,0 +1,174 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch19-research-synthesis",
+  "title": "第 19 章：Research Synthesis",
+  "tl_dr": "Research Synthesis 将简单搜索升级为“规划 → 多源并行研究 → 覆盖率评估（含确定性护栏）→ 缺口迭代补充 → 实体过滤/去重/续写综合”的五阶段生产流水线，核心不是搜完就算，而是识别真实覆盖与承认缺口、缺什么补什么。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC19%E7%AB%A0-Research-Synthesis",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Research Synthesis", "Temporal", "Go"],
+  "reading_minutes": 14,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 6 · 高级推理（Ch 17 - 19）",
+  "order": 19,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "系统性研究与简单搜索的本质分水岭在于“覆盖意识”：不仅要并行查多维信息，更要分辨“查到了实锤”还是“只确认了没找到”，并用确定性护栏驱动定向补漏。",
+        "takeaways": [
+          "五阶段闭环：研究维度规划 → 多维度并行研究 → 覆盖率评估（区分真实覆盖 vs 承认缺口）→ 针对 `CriticalGaps` 迭代补充（最多 3 轮）→ 预处理与结构化综合报告",
+          "确定性护栏（5 条优先级规则）覆盖 LLM 的随机决策，既保障 Temporal 工作流重放一致性，又杜绝无限迭代与覆盖率虚高",
+          "实体相关性过滤采用 OR 评分（官方域名 +0.6 必留、URL/标题含别名 +0.4、阈值 0.3、安全底线 `minKeep=10`）+ 词边界匹配防短别名误伤（如 `mind` 误中 `remind`）",
+          "综合阶段先做三步预处理（精确 hash 去重 → Jaccard>0.85 相似去重 → 过滤“无法访问/未找到”低质回复），再按每领域 400 字（保底 1800 字）生成带内联引用的报告，截断时自动触发续写"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Research Synthesis 五阶段流水线",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "从研究维度规划、覆盖率确定性护栏到实体过滤与综合续写的完整流水线",
+        "code": "flowchart TD\n  P1[\"Phase 1: 研究规划<br/>拆解 ResearchDimensions (高/中/低优先级)\"] --> P2[\"Phase 2: 多源并行研究<br/>按维度并行调用 researcher Agent\"]\n  P2 --> P3[\"Phase 3: EvaluateCoverage<br/>区分真实覆盖 vs 承认缺口\"]\n  P3 --> Guard[\"5 条确定性护栏覆盖 LLM 决策<br/>(MaxIterations 最高优先级)\"]\n  Guard --> Cont{\"ShouldContinue?\"}\n  Cont -->|\"是 (存在 CriticalGaps / 低覆盖)\"| P4[\"Phase 4: 定向迭代补充<br/>针对 gap.Questions 启动 gap-filler\"]\n  P4 --> P3\n  Cont -->|\"否 (达标或达最大轮次)\"| Filter[\"FilterCitationsByEntity<br/>官方域名必留 + 阈值 0.3 + minKeep=10\"]\n  Filter --> Pre[\"preprocessAgentResults<br/>精确去重 → Jaccard>0.85 去重 → 过滤无信息回复\"]\n  Pre --> Synth[\"Phase 5: SynthesizeResultsLLM<br/>Executive Summary + Detailed Findings + 内联引用\"]\n  Synth --> Comp{\"looksComplete?<br/>(标点/短语/最小字数)\"}\n  Comp -->|\"否 (被截断)\"| ContW[\"截取末尾 2000 字符自动续写拼接\"] --> Out[\"附加 Sources 列表输出最终报告\"]\n  Comp -->|\"是\"| Out"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（19.1 - 19.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "19.1 & 19.2 覆盖率评估：区分“真实覆盖”与“承认缺口”",
+            "summary": "简单搜索抓前 3 条摘要就交差，往往充斥“据报道/未知”却缺实锤。Shannon 在 `activities/coverage_evaluator.go` 中输出 `OverallCoverage`、`DimensionCoverage`、`CriticalGaps`、`OptionalGaps` 与 `ConfidenceLevel`，并在 Prompt 中强约束：**声明“找不到 X”或用竞品信息凑数绝不算覆盖，必须算缺口**。",
+            "table": {
+              "headers": ["对比维度", "真实覆盖（Substantive Info）", "非真实覆盖（必须算作 Gap）"],
+              "rows": [
+                ["内容特征", "具体事实、数字、日期、人名、有证据声明", "“未找到信息”“暂无数据”“仍未验证”"],
+                ["实体归属", "直接针对目标实体的具体细节", "用竞品/泛行业背景替代目标数据"],
+                ["决策触发", "coverage >= 0.85 且无关键缺口 → `complete`", "充斥“不知道”则覆盖率应 `< 0.4` → `continue`"]
+              ]
+            }
+          },
+          {
+            "title": "19.3 五条确定性护栏：保障 Temporal 重放一致性",
+            "summary": "LLM 同样输入可能给出不同 `ShouldContinue`，这会破坏 Temporal 工作流的确定性重放（Deterministic Replay）。Shannon 用 5 条硬编码规则在 `EvaluateCoverage` 末尾覆盖 LLM 决策，按优先级兜底：",
+            "code": "// 确定性护栏（Shannon activities/coverage_evaluator.go）\n// 规则 1: 首次迭代 + 低覆盖率 -> 必须继续\nif input.Iteration == 1 && result.OverallCoverage < 0.5 {\n    result.ShouldContinue = true; result.RecommendedAction = \"continue\"\n}\n// 规则 2: 存在关键缺口 + 还有迭代次数 -> 必须继续\nif len(result.CriticalGaps) > 0 && input.Iteration < input.MaxIterations {\n    result.ShouldContinue = true; result.RecommendedAction = \"continue\"\n}\n// 规则 3: 极低覆盖率 (<0.3) -> 必须继续\nif result.OverallCoverage < 0.3 && input.Iteration < input.MaxIterations {\n    result.ShouldContinue = true; result.RecommendedAction = \"continue\"\n}\n// 规则 4: 报告太短 (<500) 却声称高覆盖 (>0.7) -> 降置信度为 low\nif len(input.CurrentSynthesis) < 500 && result.OverallCoverage > 0.7 {\n    result.ConfidenceLevel = \"low\"\n}\n// 规则 5（最高优先级）: 达到最大迭代次数 -> 强制停止\nif input.Iteration >= input.MaxIterations {\n    result.ShouldContinue = false; result.RecommendedAction = \"complete\"\n}"
+          },
+          {
+            "title": "19.4 实体相关性过滤与词边界匹配",
+            "summary": "调研特定公司时，搜索结果常混入泛教程或竞品新闻。`FilterCitationsByEntity` 采用 **OR 评分逻辑**而非严苛 AND，并配安全底线回填与词边界检查：",
+            "points": [
+              "评分规则：官方域名匹配 `+0.6`（始终保留，绕过阈值）；非官方 URL 包含长度 >=5 的别名 `+0.4`；标题/摘要包含别名 `+0.4`；通过阈值 `0.3`",
+              "安全底线回填：若通过过滤的引用少于 `minKeep = 10`，按 `quality × credibility + entity_score` 排序回填，防止过严过滤导致外部视角全丢",
+              "词边界匹配 `containsAsWord`：检查匹配位置左右字符是否为字母数字，避免研究 `Mind` 公司时把 `remind`、`minding`、`minders.io` 误判为相关引用"
+            ]
+          },
+          {
+            "title": "19.5 报告综合：三步预处理、字数配额与自动续写",
+            "summary": "在 `SynthesizeResultsLLM` 之前，先经 `preprocessAgentResults` 清洗噪声，再按结构化模板（Executive Summary + Detailed Findings + Limitations）生成带 `[1], [2]` 内联引用的报告（系统自动追加 `## Sources`）。",
+            "points": [
+              "三步预处理：① Hash 精确去重 → ② Jaccard 相似度 `> 0.85` 近似去重 → ③ `filterLowQuality` 剔除失败、空响应及中英文“无法访问/未找到相关”模板废话",
+              "字数与结构要求：每研究领域 400 字（最低保底 1800 字），Executive Summary 250–400 字，输出语言与用户查询保持一致",
+              "自动续写机制：`looksComplete` 检查末尾是否为中英文句尾标点、是否以残缺连接词（`and`/`or`/`with`/`to`/`、`等）结尾、以及是否达到最小长度（普通 1000 / `comprehensive` 3000 字符）；若被截断，截取最后 2000 字符作为上下文调用 LLM 无缝续写拼接"
+            ]
+          },
+          {
+            "title": "19.6 - 19.9 完整工作流、四大常见坑与 Part 6 模式总览",
+            "summary": "完整工作流串联了 5 个阶段（维度规划 → 并行调研 → 最多 3 轮覆盖评估与 `gap-filler` 补漏 → 综合报告）。Part 6 的三大高级推理模式分别对应“探索（ToT）”“对抗（Debate）”“综合（Research Synthesis）”。",
+            "points": [
+              "坑 1 覆盖率虚高：把“未找到”当覆盖，必须在评估 Prompt 与护栏里双重校验实质信息",
+              "坑 2 无限迭代：只信 LLM 的 `ShouldContinue` 可能永不停止，必须靠 `Iteration >= MaxIterations` 强停",
+              "坑 3 引用过滤过严：阈值设 0.8 会把外部新闻和分析全杀光，只剩官网一面之词；应坚持宽松阈值 0.3 + `minKeep = 10`",
+              "坑 4 Token 爆炸：直接拼接所有 Agent 全文会撑爆上下文，必须对单个 Agent 截断（如 `maxPerAgentChars = 4000`）并限制最大 Agent 数"
+            ],
+            "table": {
+              "headers": ["Part 6 模式", "核心问题", "典型场景", "输出形态"],
+              "rows": [
+                ["**Tree-of-Thoughts**", "多条路怎么选？", "架构权衡、复杂排障、多路径探索", "剪枝后的最优单一方案"],
+                ["**Debate**", "多视角怎么综合？", "投资/政策/产品等争议性话题", "多方对抗后的综合立场（含少数派）"],
+                ["**Research Synthesis**", "多源信息怎么整合？", "企业尽调、行业分析、竞品深研", "带内联引用与 Sources 的结构化报告"]
+              ]
+            },
+            "links": [
+              {
+                "label": "【必读】activities/coverage_evaluator.go（覆盖率评估与 5 条确定性护栏）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/coverage_evaluator.go",
+                "note": "看 EvaluateCoverage 护栏优先级与 buildCoverageEvaluationPrompt"
+              },
+              {
+                "label": "【选读】strategies/research.go（完整研究工作流与实体过滤）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/strategies/research.go",
+                "note": "看五阶段串联与 FilterCitationsByEntity 实现"
+              },
+              {
+                "label": "【选读】activities/synthesis.go（结果预处理与综合续写）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/synthesis.go",
+                "note": "看 preprocessAgentResults 去重过滤与 looksComplete 续写逻辑"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Research Synthesis 中，为什么要设计 5 条确定性护栏来覆盖 LLM 返回的 `ShouldContinue` 判断？",
+            "options": [
+              "A. 一方面防止 LLM 随机性破坏 Temporal 工作流的确定性重放一致性，另一方面用最大迭代次数等硬规则防止无限循环或过早结束",
+              "B. 因为 LLM 无法输出布尔值 JSON",
+              "C. 为了让工作流在第一轮无论覆盖率多低都立刻结束"
+            ],
+            "answer_index": 0,
+            "explanation": "LLM 具有非确定性，硬编码护栏确保重放一致，并用最高优先级的 `MaxIterations` 兜底止损。"
+          },
+          {
+            "id": "q2",
+            "question": "某份阶段性综合报告写着：“我们没有找到目标公司 A 的营收数据，但竞品 B 去年营收 5 亿美元。” 在覆盖率评估中应如何定性？",
+            "options": [
+              "A. 算作高覆盖率，因为提到了具体的 5 亿美元数字",
+              "B. 属于“承认缺口 + 用竞品替代目标”，不算真实覆盖，应记为缺失 Gap 并降低覆盖率",
+              "C. 直接当作官方财报写入 Executive Summary"
+            ],
+            "answer_index": 1,
+            "explanation": "只有关于目标实体的实质事实与证据才算真实覆盖；承认未知或拿竞品凑数都属于缺口。"
+          },
+          {
+            "id": "q3",
+            "question": "`FilterCitationsByEntity` 在过滤引用时同时设置了宽松阈值 `0.3`、官方域名免检以及 `minKeep = 10` 回填机制，主要解决什么问题？",
+            "options": [
+              "A. 既剔除无关噪声，又防止阈值过高导致外部新闻与第三方分析被全删、只剩官网一面之词",
+              "B. 确保只保留官方网站而丢弃所有第三方报道",
+              "C. 把引用数量强制限制在不超过 10 条"
+            ],
+            "answer_index": 0,
+            "explanation": "宽松阈值 + 官方域名必留 + 至少保留 10 条的底线回填，平衡了相关性与多视角完整性。"
+          },
+          {
+            "id": "q4",
+            "question": "当 LLM 生成的综合报告因输出 Token 限制被中途截断时，Shannon 的续写机制如何工作？",
+            "options": [
+              "A. 直接把残缺报告返回给用户",
+              "B. 丢弃已生成内容从头重新搜索所有资料",
+              "C. 通过 `looksComplete` 检查末尾标点、残缺连接词与最小长度，若未完成则提取最后 2000 字符作为上下文调用 LLM 同语言无缝续写拼接"
+            ],
+            "answer_index": 2,
+            "explanation": "通过局部上下文续写避免重跑整篇综合，同时保证标题层级、语言与引用风格连续一致。"
+          }
+        ]
+      }
+    }
+  ]
+}

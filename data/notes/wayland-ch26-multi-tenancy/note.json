@@ -1,0 +1,209 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch26-multi-tenancy",
+  "title": "第 26 章：多租户设计",
+  "tl_dr": "多租户隔离不是“加个 WHERE 条件”的局部功能，而是贯穿认证、会话、工作流、向量存储与数据库五层的系统约束：tenant_id 必须源自认证上下文、跨租户访问静默返回 NotFound、向量检索强制加 Qdrant 租户过滤器，并辅以 Plan 配额与哈希化 API Key 管理。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC26%E7%AB%A0-%E5%A4%9A%E7%A7%9F%E6%88%B7%E8%AE%BE%E8%AE%A1",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "多租户", "数据隔离", "JWT", "Qdrant"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 8 · 企业级特性（Ch 23 - 26）",
+  "order": 26,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "SaaS 多租户常选成本最低的“共享表 + tenant_id 行级隔离”，但代价是每一层数据访问都必须强制校验租户归属——漏掉任何一层（尤其是向量搜索）都是一次跨租户数据泄露。",
+        "takeaways": [
+          "五层全链路隔离：认证层（JWT/API Key 注入 Context）→ 会话层（Redis 校验）→ 工作流层（Temporal Memo）→ 向量存储层（Qdrant `must` Filter）→ 数据库层（SQL `WHERE tenant_id = $2`）",
+          "租户 ID 信任边界：永远从服务端认证上下文（或用户记录）提取 `tenant_id`，绝不信任请求体或客户端入参；且生产启动必须阻断 `skip_auth: true`",
+          "静默失败原则：跨租户访问 Session 或 Task 时，一律返回 `NotFound` 而非 `AccessDenied`，避免向攻击者泄露目标资源是否存在",
+          "配额与凭证安全：按 `free`/`pro`/`enterprise` Plan 差异化限额；API Key 仅存 SHA-256 哈希（`json:\"-\"`）并用前 8 位前缀检索 + 常量时间比对"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "五层全链路租户隔离架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "HTTP/gRPC 认证注入 TenantID → 会话 / Temporal / Qdrant / PostgreSQL 全链路强制过滤",
+        "code": "flowchart TD\n  Req[\"客户端请求<br/>(JWT Bearer / X-API-Key)\"] --> L1[\"L1 认证层<br/>HTTPMiddleware / UnaryServerInterceptor<br/>提取并绑定 UserContext.TenantID\"]\n  L1 --> Quota[\"配额检查<br/>按 Plan(free/pro/enterprise) 核验限额\"]\n  Quota --> L2[\"L2 会话层 (Redis)<br/>GetSession 核对 TenantID<br/>不匹配 -> ErrSessionNotFound\"]\n  Quota --> L3[\"L3 工作流层 (Temporal)<br/>Memo 写入 tenant_id<br/>GetTaskStatus 核对, 不匹配 -> NotFound\"]\n  Quota --> L4[\"L4 向量存储层 (Qdrant)<br/>FindSimilarQueries 强制 must Filter<br/>key=tenant_id (最易遗漏!)\"]\n  Quota --> L5[\"L5 数据库层 (PostgreSQL)<br/>所有 SQL 必带 WHERE tenant_id = $2<br/>+ 写 auth.audit_logs 审计表\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（26.1 - 26.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "26.1 - 26.3 三种多租户策略与核心数据模型",
+            "summary": "多租户需同时保证数据隔离、故障隔离与配额隔离。大多数 SaaS 采用“共享库共享 Schema + 行级 `tenant_id`”，在建表阶段就必须堵住 `NULL` 无主行漏洞。",
+            "table": {
+              "headers": ["隔离策略", "隔离程度", "成本", "典型适用场景"],
+              "rows": [
+                ["每租户独立数据库", "最强（物理隔离）", "最高", "金融、医疗等强合规大客户"],
+                ["共享库独立 Schema", "中等", "中等", "大型企业客户"],
+                ["共享库共享 Schema（`tenant_id` 列）", "最弱（依赖应用层全链路校验）", "最低", "主流 SaaS 与中小客户"]
+              ]
+            },
+            "code": "CREATE TABLE auth.tenants (\n    id UUID PRIMARY KEY,\n    slug VARCHAR(100) UNIQUE NOT NULL,  -- 对外展示标识符（UUID 仅内部使用）\n    plan VARCHAR(50) DEFAULT 'free',    -- free / pro / enterprise\n    token_limit INTEGER,\n    monthly_token_usage INTEGER DEFAULT 0,\n    is_active BOOLEAN DEFAULT true\n);\nCREATE TABLE auth.users (\n    id UUID PRIMARY KEY,\n    tenant_id UUID NOT NULL REFERENCES auth.tenants(id),\n    role VARCHAR(50) DEFAULT 'user'     -- user / admin / owner\n);",
+            "points": [
+              "每行必带 `tenant_id NOT NULL`：Shannon 历史迁移给 `sessions`/`task_executions` 加列时允许了 NULL，导致“无主行”无法被任何租户查到；新建表务必声明 `NOT NULL`",
+              "软删除（`deleted_at`）优于物理 DELETE，便于合规审计与误删恢复；`slug` 给用户看，`UUID` 用于内部关联"
+            ]
+          },
+          {
+            "title": "26.4 五层全链路租户隔离（核心实现）",
+            "summary": "仅在 SQL 层加条件远远不够：Agent 系统同时横跨 Redis、Temporal、Qdrant 与 PostgreSQL，五层中任何一层漏验都会击穿隔离边界。",
+            "code": "// L1 认证层：JWT Claims 携带 TenantID，仅接受 HMAC 签名\ntype CustomClaims struct {\n    jwt.RegisteredClaims\n    TenantID string `json:\"tenant_id\"`\n    Username, Email, Role string\n    Scopes   []string `json:\"scopes\"`\n}\n\n// L2 会话层：跨租户静默返回 NotFound，绝不返回 AccessDenied\nif session.TenantID != \"\" && session.TenantID != userCtx.TenantID {\n    return nil, ErrSessionNotFound // 不泄露 session 是否存在\n}\n\n// L3 工作流层：Temporal Memo 携带租户元数据\nmemo := map[string]interface{}{\n    \"user_id\": userID, \"session_id\": runtimeSessionID,\n    \"tenant_id\": tenantID, \"query\": req.Query,\n}\n\n// L4 向量层：Qdrant 搜索强制注入 tenant_id 过滤（最容易遗漏！）\nfilter = map[string]interface{}{\n    \"must\": []map[string]interface{}{\n        {\"key\": \"tenant_id\", \"match\": map[string]interface{}{\"value\": userCtx.TenantID.String()}},\n    },\n}",
+            "points": [
+              "L1 认证层：认证完成即绑定 `UserContext.TenantID` 到 Context，后续各层一律只信 Context",
+              "L2 会话层 & L3 工作流层：不匹配时一律静默返回 `NotFound`；若 Temporal 中工作流已归档消失，回退查数据库时同样校验该行 `tenant_id`",
+              "L4 向量存储层：相似度检索没有 SQL WHERE 语法，开发者最易遗漏，必须把租户 Filter 做成搜索调用的强制默认部分",
+              "L5 数据库层：所有 SQL 强制 `WHERE id = $1 AND tenant_id = $2`，查无记录统一返 `NotFound`"
+            ]
+          },
+          {
+            "title": "26.5 认证中间件设计（HTTP 与 gRPC）",
+            "summary": "认证中间件是多租户隔离的第一道防线，负责统一解析 JWT 或 API Key 并将 `TenantID` 注入上下文。",
+            "points": [
+              "`HTTPMiddleware`（4 步）：① 若 `skip_auth` 开启（仅限开发）则注入固定开发用户/租户；② 无 `Authorization` 头时回退查 `X-API-Key`，皆无返 401；③ 验 JWT Bearer Token；④ 将含 `TenantID` 的 `UserContext` 写入 `r.Context()`",
+              "`UnaryServerInterceptor`（gRPC）：健康检查跳过认证；开发模式支持通过 metadata 传 `x-user-id`/`x-tenant-id` 便于隔离测试；生产模式依次校验 `authorization`（JWT）与 `x-api-key`，失败返 `Unauthenticated`"
+            ]
+          },
+          {
+            "title": "26.6 & 26.7 Plan 差异化配额与 API Key 安全管理",
+            "summary": "多租户配额是 SaaS 商业化的基石，而 API Key 则是企业程序化集成的主入口，两者都必须严格从上下文/用户记录推导租户。",
+            "table": {
+              "headers": ["资源配额项", "free", "pro", "enterprise"],
+              "rows": [
+                ["每月 Tokens", "10 万", "100 万", "无限制（`-1` 按量计费）"],
+                ["每分钟 / 每小时请求数", "20 / 500", "60 / 2000", "300 / 10000"],
+                ["会话数 / 向量文档数", "10 / 1000", "100 / 50000", "无限制 / 无限制"]
+              ]
+            },
+            "code": "type APIKey struct {\n    ID        uuid.UUID\n    KeyHash   string `json:\"-\"` // 只存 SHA-256 哈希，永不序列化输出\n    KeyPrefix string            // 前 8 字符用于数据库索引查找\n    UserID    uuid.UUID\n    TenantID  uuid.UUID\n    Scopes    pq.StringArray\n    ExpiresAt *time.Time\n    IsActive  bool\n}",
+            "points": [
+              "`ValidateAPIKey` 6 步：① 取前 8 字符作前缀并计算完整 key 的 SHA-256；② 加载同前缀有效 key 做常量时间哈希比对；③ 拒绝过期 key；④ 异步提交有界 worker pool 更新 `last_used` 不阻塞请求；⑤ 加载对应用户记录构建 `UserContext`（**租户来自用户记录而非 key**）；⑥ 写入 `auth.audit_logs`",
+              "网关兼容：外部 `sk-shannon-...` 在进入认证前由网关改写为内部 `sk_...` 格式"
+            ]
+          },
+          {
+            "title": "26.8 & 26.9 五大工程坑与安全最佳实践",
+            "summary": "多租户线上事故往往源于一行遗漏的过滤条件或一个误带到生产环境的开发开关，必须辅以自动化检测与合规审计。",
+            "table": {
+              "headers": ["安全最佳实践", "推荐配置 / 做法", "核心目的"],
+              "rows": [
+                ["JWT Secret & 有效期", "Secret ≥ 32 字符；Access 30 分钟、Refresh 7 天", "防暴力破解，平衡安全与体验"],
+                ["凭证存储", "API Key 只存哈希；密码用 bcrypt", "即使拖库也不暴露明文凭证"],
+                ["传输与跨租户响应", "生产强制 HTTPS；跨租户统一返 `NotFound`", "防中间人攻击与资源存在性探测"],
+                ["全量审计日志", "`auth.audit_logs` 记录 user/tenant/action/resource/allowed/IP/time", "满足 GDPR/等保合规与越权排查"]
+              ]
+            },
+            "points": [
+              "坑 1 遗漏 SQL `tenant_id` 过滤：可在 SQL 执行层加检测，对缺少 `tenant_id` 条件的业务查询发告警",
+              "坑 2 向量存储未隔离：必须将 `tenant_id` Filter 固化为 Qdrant 搜索封装的必选逻辑",
+              "坑 3 Temporal Memo 漏传 `tenant_id`：导致 `GetTaskStatus` 无法校验工作流归属",
+              "坑 4 开发模式 `skip_auth: true` 泄露到生产：生产启动时必须校验，若为 true 直接报错退出",
+              "坑 5 跨租户返回 `AccessDenied`：直接告诉攻击者该 ID 存在，必须改为静默 `NotFound`"
+            ]
+          },
+          {
+            "title": "26.10 框架对比与 Shannon 源码导航",
+            "summary": "相比仅停留在 UI 层或缺失向量隔离的开源方案，Shannon 提供了从认证到 Qdrant/Temporal 的完整五层隔离参考实现。",
+            "table": {
+              "headers": ["能力维度", "Shannon", "LangGraph", "Dify", "Flowise"],
+              "rows": [
+                ["多租户隔离层级", "五层完整隔离", "部分支持", "完整支持", "仅 UI 层"],
+                ["会话隔离", "Redis + `tenant_id`", "支持", "支持", "不支持"],
+                ["向量隔离", "Qdrant Filter", "不支持", "部分支持", "不支持"],
+                ["工作流隔离", "Temporal Memo", "支持", "支持", "不适用"],
+                ["审计日志", "完整支持（`auth.audit_logs`）", "部分支持", "完整支持", "不支持"]
+              ]
+            },
+            "tip": "CI 流水线中务必包含专门的跨租户隔离集成测试（用租户 B 的 Token 尝试读取/检索租户 A 的 Session、Task、向量文档，断言全部返回 NotFound 或空集）；数据库强合规场景还可进一步结合 PostgreSQL Row-Level Security (RLS) 双重兜底。",
+            "links": [
+              {
+                "label": "【必读】auth/middleware.go（HTTP & gRPC 租户上下文注入）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/auth/middleware.go",
+                "note": "看 HTTPMiddleware 与 UnaryServerInterceptor 如何提取 tenant_id"
+              },
+              {
+                "label": "【选读】session/manager.go（会话静默失败校验）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/session/manager.go",
+                "note": "看 GetSession 为何返回 ErrSessionNotFound 而非 ErrAccessDenied"
+              },
+              {
+                "label": "【选读】vectordb/search.go（Qdrant 向量租户过滤）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/vectordb/search.go",
+                "note": "看 FindSimilarQueries 的 must Filter 构建"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "当租户 B 携带合法凭证尝试访问属于租户 A 的 Session 或 Task 时，后端为什么应该返回 `NotFound` 而不是 `AccessDenied`？",
+            "options": [
+              "A. 因为 HTTP 协议没有 403 状态码",
+              "B. 返回 `AccessDenied` 会向攻击者泄露“该资源 ID 真实存在只是无权访问”；返回 `NotFound` 实现静默失败，不暴露任何存在性信息",
+              "C. `NotFound` 的 JSON 字节数更短"
+            ],
+            "answer_index": 1,
+            "explanation": "静默失败（返回 NotFound）是多租户安全设计的标准实践，防止攻击者通过遍历 ID 探测其他租户的数据存在性。"
+          },
+          {
+            "id": "q2",
+            "question": "在五层多租户隔离架构中，哪一层最容易被开发者遗漏从而导致跨租户私有文档泄露，以及应如何防护？",
+            "options": [
+              "A. 向量存储层（如 Qdrant）；因为相似度搜索不像 SQL 那样显式写 WHERE，必须把 `tenant_id` 的 `must` Filter 固化为搜索封装的强制部分",
+              "B. 前端 CSS 样式层；只需改按钮颜色",
+              "C. DNS 解析层；更换域名即可"
+            ],
+            "answer_index": 0,
+            "explanation": "未加 `tenant_id` Filter 的向量检索会扫遍全库所有租户的 Embedding，极易把竞品或他人私有文档召回到当前用户的 RAG 上下文中。"
+          },
+          {
+            "id": "q3",
+            "question": "Shannon 在提交 Temporal 工作流时，为什么要把 `tenant_id` 写入 `StartWorkflowOptions.Memo`？",
+            "options": [
+              "A. 为了减少 Temporal 的磁盘占用",
+              "B. Temporal Workflow 状态存在 Temporal 自身存储而非业务关系库中，将 `tenant_id` 存入 Memo 才能在 `GetTaskStatus` 查询工作流状态时核验租户归属",
+              "C. 因为 Temporal 不允许工作流不带 Memo"
+            ],
+            "answer_index": 1,
+            "explanation": "Memo 是 Temporal 专门用于存储业务上下文元数据的字段，没有 Memo 就无法在工作流层拦截跨租户状态查询。"
+          },
+          {
+            "id": "q4",
+            "question": "关于多租户 API Key 验证（`ValidateAPIKey`）与 `tenant_id` 来源，以下哪项做法是正确的？",
+            "options": [
+              "A. 数据库明文存储 API Key，并允许客户端在请求体中自由指定 `tenant_id`",
+              "B. 仅存储 SHA-256 哈希（结构体标注 `json:\"-\"`）并用前 8 位前缀索引 + 常量时间比对，且 `tenant_id` 严格从认证上下文/用户记录提取而非用户输入",
+              "C. 为了方便联调，生产环境默认保持 `skip_auth: true`"
+            ],
+            "answer_index": 1,
+            "explanation": "只存哈希防拖库、常量时间比对防时序攻击、租户严格由认证层绑定并严禁生产开启 `skip_auth`，共同构成认证层防线。"
+          }
+        ]
+      }
+    }
+  ]
+}

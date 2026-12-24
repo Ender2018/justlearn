@@ -1,0 +1,172 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch41-steering-agent",
+  "title": "第 41 章：运行中操控 Agent",
+  "tl_dr": "运行中追问同时牵涉并发边界、对话轮次与回复寻址三份契约：严格区分 Accepted / Committed / Completed 三个状态，在迭代决策边界排空追问，用单锁原子最终排空关闭末尾竞态，先捕获旧回复目标再推进新 ID，并仅在回复成功送达后发 `delivery_ack`。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC41%E7%AB%A0-%E8%BF%90%E8%A1%8C%E4%B8%AD%E6%93%8D%E6%8E%A7Agent",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Steering", "并发控制", "消息交付", "Go"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 41,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "运行中追问不是简单塞一条消息：必须把 Accepted、Committed、Completed 拆给三个独立所有者，并用原子最终排空与回复寻址顺序消灭丢消息和错位回复。",
+        "takeaways": [
+          "三态分离：Accepted（入注入队列）≠ Committed（迭代边界取出写入对话并移除持久邮箱记录）≠ Completed（回复送达用户后才发 `delivery_ack`）",
+          "在迭代顶部（前序工具效果已知、下一动作未选定）非阻塞排空追问，过滤已撤回消息，并同步更新 `latestUserText` 供 Skill 发现等旁路系统使用",
+          "用路由锁保护“原子最终排空”关闭末尾竞态：要么吸收迟到追问继续运行，要么关闭注入窗口让发送方启动新运行，杜绝“已接收但无所有者”",
+          "一次物理 Run 可含多个逻辑轮次：覆写答案前必须按 `捕获旧回复目标 → 提交新追问 → 发出旧中间答案 → 切到新目标` 顺序执行；追加、撤回与中断是三条独立路径"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "追问生命周期与末尾原子排空",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Accepted → Committed → Completed 三态流转与运行末尾的单锁原子最终排空",
+        "code": "flowchart LR\n  In[\"入站追问\"] --> Acc[\"Accepted<br/>(Router 入注入队列)\"]\n  Acc --> Drain[\"迭代顶部非阻塞排空<br/>(过滤撤回 + 更新 latestUserText)\"]\n  Drain --> Com[\"Committed<br/>(写入对话转录 + 删持久邮箱记录)\"]\n  Com --> Model[\"模型推理 / 生成答案\"]\n  Model --> Lock{\"单锁原子最终排空:<br/>仍有有效追问?\"}\n  Lock -->|\"有\"| Keep[\"捕获旧 replyTarget 发中间答案<br/>推进新 ID 继续运行\"]\n  Keep --> Model\n  Lock -->|\"无\"| Close[\"关闭注入窗口<br/>(后续消息启新 Run)\"]\n  Close --> Send[\"SendReply 送达用户\"]\n  Send -->|\"成功\"| Ack[\"Completed<br/>(发 delivery_ack 清理重放缓冲)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（41.1 - 41.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "41.1 - 41.2 末尾追问困境与三态分离（Accepted / Committed / Completed）",
+            "summary": "当 Agent 即将输出最终答复时收到追问，直接启新 Run 会并发改同一工作区，先返回再排队会让用户先看到未完成迁移的“完成”答复，而简单查队列长度仍存在路由撤销前后的竞态。根治消息消失的第一步是把“received”拆成三个精确状态。",
+            "table": {
+              "headers": ["状态", "精确含义", "所有者与持久化动作"],
+              "rows": [
+                ["Accepted", "路由器找到活动运行，将消息放入带缓冲的注入通道（`InjectOK`）", "路由器；仅表示所有权转移，不代表模型已看到，**不可**发 `delivery_ack`"],
+                ["Committed", "循环在迭代边界取出消息、构建真实用户轮次并追加到对话转录", "Agent Loop；此时才将草稿转为普通气泡，并安全删除持久邮箱记录"],
+                ["Completed", "该入站消息对应的终态回复已成功送达用户", "传输层；此时才发送 `delivery_ack`，通知 Cloud 删除重放缓冲区记录"]
+              ]
+            },
+            "code": "accepted              committed                    completed\nrouter -> inject queue -> live user turn -> model ... -> reply delivered -> ack"
+          },
+          {
+            "title": "41.3 - 41.4 决策边界排空与原子最终排空",
+            "summary": "每轮迭代开头（前序工具效果已知、下一动作尚未选择）是非阻塞取出追问的最佳边界：太早（工具执行中）会篡改已选动作的上下文，太晚（下次响应后）会让 Agent 在看到纠正前多执行一次昂贵或破坏性工具。同时需同步更新 `latestUserText`，避免 Skill 发现与延迟工具续接继续按旧指令推理。",
+            "code": "under one lock (router ownership lock):\n  if a surviving follow-up exists (after filtering recalled drafts):\n      drain it and keep the run open\n  else:\n      close the injection window"
+          },
+          {
+            "title": "41.5 每个答案都需要地址（回复寻址顺序）",
+            "summary": "一次物理 `Run` 可能吸收多条逻辑追问，单靠会话 ID 或初始消息 ID 会导致回复错位或丢失中间答案。推进 `replyCloudMessageID` 前必须严格遵守承重顺序。",
+            "code": "capture old reply target\n-> commit superseding follow-up\n-> deliver old turn's answer to old target (OnIntermediateAnswer)\n-> continue under new target",
+            "points": [
+              "多条追问合并成一个组合轮次时，公开快照将组合答案挂到最后一个非空入站 ID，同时把更早被吸收的所有 ID 保留在待确认集合中统一 ack",
+              "若先推进 ID 再发旧答案，旧答案会错误地显示在追问下方"
+            ]
+          },
+          {
+            "title": "41.6 - 41.7 交付确认语义与三种独立操控路径",
+            "summary": "入站传输采用 at-least-once 语义，未确认消息会留在 Cloud 重放缓冲区中；`delivery_ack` 仅在 `SendReply` 成功后发出，并结合持久身份去重实现可靠交付。同时，追加、撤回与中断绝不能揉成一个带 mode 字符串的模糊 API。",
+            "table": {
+              "headers": ["操作类型", "机制与不变量", "错误混用的后果"],
+              "rows": [
+                ["追加（Follow-up）", "保留当前 Run，在下次决策边界注入上下文", "若允许中途悄悄改 CWD，会污染项目上下文；不同目标应启新 Run"],
+                ["撤回（Recall）", "凭客户端消息 ID 删除未提交草稿，并留墓碑记录赢过延迟交付竞态", "若在最终排空前未过滤已撤回草稿，会错误重启已结束的循环"],
+                ["中断（Interrupt）", "通过取消信号（context cancel）立即传播，不走 Prompt 文本", "把“停止”塞进 Prompt，模型读到前可能又多调一次工具"],
+                ["中断并发送", "取消旧 Run，路由器将 `cancelPending` 视为非活动，让新请求独占新 Run", "新请求撞上正在退出的旧循环，引发状态竞争"]
+              ]
+            }
+          },
+          {
+            "title": "41.8 - 41.9 常见陷阱与快照证据",
+            "summary": "运行中操控的绝大多数线上 Bug 源于边界不原子、提前 ack 或混淆不同操控路径。",
+            "points": [
+              "入队即 ack：接受后、回复前崩溃导致消息永久丢失",
+              "返回前只查 `len(queue) > 0`：无法关闭检查与路由撤销之间的竞态",
+              "写入对话转录前就删持久邮箱记录：崩溃后队列和历史两头空",
+              "把重放当传输错误：重放是交付失败后的正常恢复机制，应按持久身份幂等去重",
+              "追问中途悄悄改 CWD：当前 Run 已绑定项目上下文，换目标必须开新 Run"
+            ],
+            "links": [
+              {
+                "label": "【源码】loop.go（提交注入 L670 / 身份字段 L716 / 迭代顶部排空 L3223 / 最终原子排空 L4213）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/loop.go#L4213",
+                "note": "查看追问提交、回复目标推进（L1498）与待确认集合（L1520）"
+              },
+              {
+                "label": "【源码】router.go L599（入队与撤销排空共用所有权锁）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/daemon/router.go#L599",
+                "note": "单锁关闭运行末尾竞态的关键实现"
+              },
+              {
+                "label": "【源码】client.go L537（仅 SendReply 成功后发 delivery_ack）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/daemon/client.go#L537",
+                "note": "确认 at-least-once 交付契约边界"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 at-least-once 入站传输语义下，`delivery_ack` 应该在哪个时刻发送？",
+            "options": [
+              "A. 路由器把追问放进内存注入队列（Accepted）时立即发送",
+              "B. Agent Loop 把追问写入对话历史（Committed）时立即发送",
+              "C. 终态回复通过 `SendReply` 成功送达用户（Completed）之后再发送"
+            ],
+            "answer_index": 2,
+            "explanation": "提前在 Accepted 或 Committed 时发送 ack，一旦在回复送达前崩溃，Cloud 会清掉重放缓冲，用户将永远丢失这条消息与答案。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么循环结束前不能只靠检查 `len(queue) > 0` 来判断是否还有迟到的追问？",
+            "options": [
+              "A. 在检查发现队列为空之后、路由真正撤销之前，新追问仍可能到达并收到 Accepted，结果没有任何运行拥有它",
+              "B. Go 语言的 `len()` 不能用于 channel",
+              "C. 检查队列长度消耗太多 GPU 显存"
+            ],
+            "answer_index": 0,
+            "explanation": "必须在路由器同一把所有权锁下执行原子最终排空：要么吸收有效追问继续运行，要么关闭注入窗口让发送方启动新 Run。"
+          },
+          {
+            "id": "q3",
+            "question": "当一条新追问即将覆写/接续当前已经生成的答案时，正确的回复寻址顺序是什么？",
+            "options": [
+              "A. 先推进到新追问 ID，再把旧答案发给新 ID",
+              "B. 先捕获旧回复目标 → 提交新追问 → 将旧答案发给旧目标（`OnIntermediateAnswer`）→ 在新目标下继续运行",
+              "C. 直接丢弃旧答案，只回复最后一条追问"
+            ],
+            "answer_index": 1,
+            "explanation": "先捕获旧目标再推进新 ID，才能保证每个逻辑用户轮次的答案精准落到对应入站消息下，不丢不串。"
+          },
+          {
+            "id": "q4",
+            "question": "为什么用户点击“中断（Interrupt）”不能实现成往对话里追加一条“请停止”的 Prompt 文本？",
+            "options": [
+              "A. 因为大模型不认识“停止”两个字",
+              "B. 文本追问要等到下一次迭代决策边界才会被模型读到，此前循环可能又已经选择并执行了新的破坏性工具；真正的中断必须走取消信号（context cancel）",
+              "C. 追加文本比取消信号延迟更低"
+            ],
+            "answer_index": 1,
+            "explanation": "追加、撤回与中断是三种不同语义的操作，取消必须通过信号立即传播，不能排队等模型阅读。"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,179 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch22-observability",
+  "title": "第 22 章：可观测性",
+  "tl_dr": "生产级 Agent 通过 Metrics（Prometheus 四层指标与趋势告警）、Traces（OpenTelemetry + W3C traceparent 跨 Go/Python 追踪）与 Logs（Zap 结构化日志带 trace_id）三支柱实现透明化；落地必须警惕重放重复计数、DefBuckets 10 秒封顶、高基数标签 OOM 与关键/非关键健康检查混淆。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC22%E7%AB%A0-%E5%8F%AF%E8%A7%82%E6%B5%8B%E6%80%A7",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "可观测性", "Prometheus", "OpenTelemetry", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 7 · 生产架构（Ch 20 - 22）",
+  "order": 22,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "没有可观测性，排障只能靠猜；但过度观测会带来高基数 OOM 与存储爆炸——选对要测的四层指标、避开分桶与重放暗坑，比盲目全量采集更重要。",
+        "takeaways": [
+          "三支柱互补：Metrics 看聚合趋势与告警，Traces 定位单次请求跨服务卡点，Logs 查报错参数与细节；靠 `workflow_id` + `trace_id` 三者互跳",
+          "Temporal + Prometheus 两个必知暗坑：① 指标必须在 Activity（`activities/metrics.go`）里记录，否则 Workflow 重放会重复累加 Counter；② `prometheus.DefBuckets` 最大只到 10s，Agent 长任务分位数会卡死在 10s，必须自定义分桶（如 `1,5,10,30,60,120,300`）",
+          "健康检查区分 Critical 与 Non-Critical：DB/Redis/Agent Core 等关键依赖挂了只置 `ready=false` 但保持 `live=true`（K8s 摘流量不重启 Pod）；LLM Service 挂了仅降级为 `Degraded`",
+          "告警策略要覆盖 Agent 特有的“死循环不报错但狂烧钱”场景（`AbnormalTokenUsage`），并注意 Shannon `status` 标签全大写（`FAILED`/`COMPLETED`）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "可观测性三支柱与跨服务关联",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Metrics / Traces / Logs 三支柱采集路径与 K8s 健康探针分流",
+        "code": "flowchart LR\n  Orch[\"Orchestrator (Go)\"] -->|\"HTTP + W3C traceparent\"| LLM[\"LLM Service (Python FastAPI)\"]\n  Orch -->|\"Activity 埋点 :2112/metrics\"| Prom[\"Prometheus<br/>(四层指标 + 自定义分桶)\"]\n  Prom --> Graf[\"Grafana 仪表盘<br/>(概览/性能/资源/错误)\"]\n  Prom --> Alert[\"Alertmanager 告警<br/>(Critical / Warning / Info)\"]\n  Orch -->|\"OTLP gRPC :4317<br/>ParentBased(10%)\"| Jaeger[\"Tracing 后端 (Jaeger)\"]\n  LLM -->|\"延续同一 Trace\"| Jaeger\n  Orch -->|\"Zap JSON 日志<br/>(workflow_id + trace_id)\"| LogSys[\"日志系统\"]\n  Orch -->|\"/health/live & /health/ready\"| K8s[\"Kubernetes 探针<br/>关键故障摘流量但不重启\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（22.1 - 22.8）",
+      "payload": {
+        "items": [
+          {
+            "title": "22.1 & 22.2 Prometheus 四层指标体系与两大源码暗坑",
+            "summary": "Shannon 通过独立端口 `:2112/metrics` 暴露 Pattern、工作流、成本、记忆与向量四大类指标（命名规范 `{系统}_{模块}_{动作}_{单位}`）。落地时有两个极易踩中的工程暗坑：",
+            "table": {
+              "headers": ["指标层", "代表指标", "类型", "标签", "回答的问题"],
+              "rows": [
+                ["**Pattern**", "`shannon_pattern_executions_total` / `duration_seconds` / `tokens_by_pattern_total` / `reflection_improvements_total`", "Counter / Histogram", "`pattern`, `workflow_version`", "哪种模式最常用、最慢、最耗 Token、Reflection 有效率"],
+                ["**工作流**", "`shannon_workflows_completed_total` / `workflow_duration_seconds`", "Counter / Histogram", "`workflow_type`, `mode`, `status`", "失败率与端到端延迟趋势"],
+                ["**成本**", "`shannon_task_tokens_used` / `shannon_task_cost_usd`", "Histogram", "无", "单任务 Token 与美元成本分布（自定义 `$0.001~$10` 桶）"],
+                ["**记忆与向量**", "`shannon_memory_fetches_total` / `compression_ratio` / `vector_search_latency_seconds`", "Counter / Histogram", "`type`/`source`/`result` 或 `collection`", "记忆命中率、压缩比与向量检索延迟/失败率"]
+              ]
+            },
+            "points": [
+              "暗坑 1 重放重复计数：必须把埋点放进 `activities/metrics.go` 的独立 Activity，切忌直接在 Workflow 代码里 `Inc()`，否则每次重放都会重复加一",
+              "暗坑 2 `DefBuckets` 10 秒天花板：Shannon 当前时长指标用了默认分桶（上限 10s），导致 1 分钟的工作流全落进 `+Inf` 桶、P95/P99 分位数永远 <=10s；生产需自定义分桶 `1, 5, 10, 30, 60, 120, 300`"
+            ]
+          },
+          {
+            "title": "22.3 & 22.4 OpenTelemetry 跨服务追踪与 Zap 结构化日志",
+            "summary": "Go Orchestrator 通过 `tracing/tracing.go` 初始化 OTLP gRPC（默认 `localhost:4317`）批量导出器（即使关闭也建 no-op tracer 防空指针），并用 W3C `traceparent` HTTP 头将上下文传给 Python FastAPI，串联完整调用链。",
+            "code": "// Go Orchestrator 对外调用注入 W3C traceparent（00-<trace-id>-<span-id>-<flags>）\nctx, span := tracing.StartHTTPSpan(ctx, \"POST\", llmServiceURL)\ndefer span.End()\nreq, _ := http.NewRequestWithContext(ctx, \"POST\", llmServiceURL, body)\ntracing.InjectTraceparent(ctx, req)\nresp, err := client.Do(req)\nif err != nil {\n    span.RecordError(err)\n    span.SetStatus(codes.Error, err.Error())\n}",
+            "points": [
+              "Zap 结构化日志四习惯：① 每行必带 `workflow_id` 和 `trace_id`（方便从日志直跳 Trace）；② 错误日志附带 Agent ID、重试次数与耗时；③ 慢响应打 `Warn` 并记模型与 Token 数；④ 循环只打一行汇总（数量 + 总耗时），禁止循环内逐条刷屏"
+            ]
+          },
+          {
+            "title": "22.5 健康检查：Critical vs Non-Critical 依赖分级",
+            "summary": "Shannon 在 `health/manager.go` 提供 `/health/live`、`/health/ready`、`/health`、`/health/detailed` 四个端点。默认数据库、Redis、Agent Core 为关键依赖，LLM Service 为非关键依赖（可配置覆盖）。",
+            "table": {
+              "headers": ["故障类型", "整体状态", "Ready", "Live", "Kubernetes 动作"],
+              "rows": [
+                ["无故障", "`Healthy`", "是", "是", "正常转发流量"],
+                ["非关键依赖故障（如 LLM Service）", "`Degraded`", "是", "是", "继续转发流量，降级处理"],
+                ["关键依赖故障（如 DB / Redis / Agent Core）", "`Unhealthy`", "**否**", "**是**", "停止转发流量，**但不重启 Pod**"]
+              ]
+            },
+            "tip": "为什么关键依赖挂了仍然保持 `live=true`？因为数据库挂了，重启 Orchestrator Pod 根本修不好，只会雪上加霜；只需置 `not ready` 摘掉流量等待依赖恢复。"
+          },
+          {
+            "title": "22.6 & 22.7 告警策略与 Grafana 仪表盘四行布局",
+            "summary": "告警按 Critical（立即 PagerDuty/电话，如失败率 >10% 持续 5m）、Warning（1h 内 Slack，如延迟飙升/Token 异常）、Info（次日邮件）分级；Grafana 仪表盘按「概览行 → 性能行 → 资源行 → 错误行」四行组织。",
+            "points": [
+              "大小写陷阱：Shannon 记录的 `status` 标签全大写（`COMPLETED`、`FAILED`、`TIMEOUT`、`CANCELLED`），PromQL 写成小写 `failed` 永远匹配不到",
+              "延迟告警前提：`HighLLMLatency`（ReAct P95 > 30s 持续 10m）必须先配 >30s 的自定义 Histogram 分桶，否则用默认 10s 分桶永远不会触发",
+              "Agent 特有告警 `AbnormalTokenUsage`：监控 `shannon_tokens_by_pattern_total` 超过每小时 100 万 Token——死循环 Agent 不报错也不慢，只是悄悄刷爆账单"
+            ]
+          },
+          {
+            "title": "22.8 五大可观测性常见坑",
+            "summary": "可观测性系统本身也可能成为生产事故源，落地须严守以下五条红线：",
+            "points": [
+              "坑 1 指标爆炸（Cardinality Explosion）：绝不把 `userID`、`taskID`、`timestamp` 放进 Prometheus 标签，单指标标签组合控制在 1000 种以内防 Prometheus OOM",
+              "坑 2 全量追踪采样：生产切忌 `AlwaysSample()`，应采用 `ParentBased(TraceIDRatioBased(0.1))`（10% 根采样且尊重上游决定，关键路径可提至 50%）",
+              "坑 3 循环内打日志：10000 次循环打 10000 行拖垮磁盘与检索，改成循环后一行汇总",
+              "坑 4 健康检查过严：把缓存/非关键依赖误标为 Critical，一次抖动就引发全集群摘流量甚至重启风暴",
+              "坑 5 日志缺少 `trace_id`：Metrics、Traces、Logs 变成三座孤岛，必须用 `oteltrace.SpanFromContext(ctx).SpanContext().TraceID().String()` 注入日志"
+            ],
+            "links": [
+              {
+                "label": "【必读】workflows/metrics/pattern_metrics.go（Pattern 指标与标签设计）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/metrics/pattern_metrics.go",
+                "note": "看低基数标签设计与指标命名规范"
+              },
+              {
+                "label": "【选读】internal/tracing/tracing.go（OTLP 追踪初始化与 Traceparent）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/tracing/tracing.go",
+                "note": "看 OTLP 批量导出与 W3C traceparent 跨服务注入"
+              },
+              {
+                "label": "【选读】internal/health/manager.go（Critical / Non-Critical 健康检查）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/health/manager.go",
+                "note": "看 ready 与 live 探针的状态机逻辑"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在基于 Temporal 的 Agent 系统中，为什么 Shannon 要把 Prometheus Pattern 指标的更新放进独立的 Activity（`activities/metrics.go`），而不是直接在 Workflow 代码里 `Counter.Inc()`？",
+            "options": [
+              "A. 因为 Workflow 崩溃恢复时会重放代码，直接在 Workflow 里累加 Counter 会导致每次重放重复计数",
+              "B. 因为 Prometheus 不支持 Go 语言调用",
+              "C. 因为 Activity 里的指标不会暴露给 `/metrics` 端点"
+            ],
+            "answer_index": 0,
+            "explanation": "Temporal 重放机制会重新执行 Workflow 代码，把指标记录放进 Activity（或使用重放感知的 metrics handler）可避免重复累加。"
+          },
+          {
+            "id": "q2",
+            "question": "某团队给工作流延迟配了 `P95 > 30s` 的 Prometheus 告警，但实际工作流经常跑 60 秒却从未触发告警，最可能的原因是什么？",
+            "options": [
+              "A. Prometheus 不支持 `histogram_quantile` 函数",
+              "B. 延迟 Histogram 使用了 `prometheus.DefBuckets`（最高有限上界仅 10s），超出 10s 的样本全进 `+Inf` 桶，算出的分位数永远封顶在 10s",
+              "C. 告警的 `for: 10m` 太短了"
+            ],
+            "answer_index": 1,
+            "explanation": "分位数落入 `+Inf` 桶时 Prometheus 返回最高有限上界（10s），对于长耗时 Agent 工作流必须自定义大于 30s~300s 的分桶。"
+          },
+          {
+            "id": "q3",
+            "question": "当关键依赖（如数据库或 Redis）故障时，健康检查应该把 Orchestrator 的 `ready` 和 `live` 分别设为什么状态？",
+            "options": [
+              "A. `ready = false, live = false`（让 Kubernetes 立刻重启 Pod）",
+              "B. `ready = false, live = true`（让 Kubernetes 停止转发流量，但不重启 Pod）",
+              "C. `ready = true, live = true`（假装正常继续接流量）"
+            ],
+            "answer_index": 1,
+            "explanation": "外部数据库故障无法靠重启 Orchestrator Pod 修复，应通过 `ready=false` 摘除流量并保持 `live=true` 避免无意义的重启风暴。"
+          },
+          {
+            "id": "q4",
+            "question": "下面哪项 Prometheus 标签设计最容易引发指标爆炸（Cardinality Explosion）并把 Prometheus 打到 OOM？",
+            "options": [
+              "A. `[]string{\"pattern\", \"workflow_version\"}`",
+              "B. `[]string{\"workflow_type\", \"mode\", \"status\"}`",
+              "C. `[]string{\"user_id\", \"task_id\", \"timestamp\"}`"
+            ],
+            "answer_index": 2,
+            "explanation": "`user_id`、`task_id`、`timestamp` 都是无界高基数字段，笛卡尔积会瞬间产生海量时间序列导致内存耗尽；单指标标签组合应控制在 1000 以内。"
+          }
+        ]
+      }
+    }
+  ]
+}

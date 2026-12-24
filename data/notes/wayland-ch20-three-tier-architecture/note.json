@@ -1,0 +1,171 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch20-three-tier-architecture",
+  "title": "第 20 章：三层架构设计",
+  "tl_dr": "生产级 Agent 通过 Go（Orchestrator 编排）+ Rust（Agent Core WASI 沙箱隔离）+ Python（LLM Service AI 生态对接）三层解耦突破单体 Python 的安全、GIL 并发、状态丢失与资源隔离天花板；但必须权衡部署与调试复杂度，并严格落实超时由外向内递减与 Workflow ID 全链路传播。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC20%E7%AB%A0-%E4%B8%89%E5%B1%82%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "三层架构", "Go", "Rust", "Python", "gRPC"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 7 · 生产架构（Ch 20 - 22）",
+  "order": 20,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "三层架构不是为了炫技，而是让每种语言干最擅长的事：Go 做持久化高并发编排，Rust 做 WASI 安全沙箱，Python 吃透 AI SDK 生态；规模小、非对外服务时别盲目上三层。",
+        "takeaways": [
+          "单体 Python 的四大生产天花板：工具与主进程共享内存（恶意代码读 `/etc/passwd`）、GIL 并发卡死、进程崩了任务全丢、单工具 OOM 拖垮全服务",
+          "Orchestrator 启动顺序有讲究：健康端点（8081）最先起防 K8s 杀 Pod → 连数据库 → 后台两步连 Temporal（TCP 快速探活 + SDK 退避重连）→ 启动优先级队列 Worker",
+          "安全与工具分工实情：Rust Agent Core 仅本地执行 `calculator` 与 WASI/Firecracker 代码沙箱，搜索等其余工具转发给 Python LLM Service `/tools/execute`；危险工具（`bash`/`file_write` 等）由 LLM Service 元数据 `dangerous` 拦截（gateway 返 403）",
+          "层间通信两条铁律：超时由外向内递减（Orchestrator 120s → Agent Core 60s → LLM Service 30s）；通过 HTTP `RoundTripper` 与 gRPC 拦截器无感传播 `X-Workflow-ID` / `X-Run-ID`"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Go / Rust / Python 三层协同架构",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "三层架构职责边界、通信协议、超时递减与请求流转路径",
+        "code": "flowchart TD\n  User[\"外部用户请求\"] --> Orch[\"Orchestrator (Go)<br/>Timeout: 120s<br/>Temporal 编排 / 预算 / 路由 / 综合\"]\n  Orch -->|\"gRPC + X-Workflow-ID\"| Core[\"Agent Core (Rust)<br/>Timeout: 60s<br/>Agent 循环 / WASI 沙箱 / calculator\"]\n  Core -->|\"HTTP /tools/execute\"| LLM[\"LLM Service (Python FastAPI)<br/>Timeout: 30s<br/>/agent/query · /embeddings/ · 搜索工具\"]\n  Orch -.->|\"HTTP RoundTripper<br/>直接调用综合/向量\"| LLM\n  LLM --> Providers[\"OpenAI / Anthropic / Google + Qdrant\"]\n  Orch --> Temporal[\"Temporal + 优先级队列<br/>(critical 12 / high 10 / tasks 8 / low 4)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（20.1 - 20.8）",
+      "payload": {
+        "items": [
+          {
+            "title": "20.1 为什么分层：单体天花板与语言分工",
+            "summary": "原型阶段单进程 Python + asyncio 开发最快，但面向外部用户时必然遭遇安全越权、GIL 阻塞、内存状态丢失和 OOM 连坐。三层架构按职责拆解并匹配最合适的语言，但需承担部署复杂度、跨层调试成本与网络延迟代价。",
+            "table": {
+              "headers": ["层级", "语言", "核心职责", "不可替代优势", "换成 Python 的代价"],
+              "rows": [
+                ["**Orchestrator**", "Go", "Temporal 编排、预算控制、策略路由、结果综合", "高并发、Temporal SDK 最成熟、编译期类型安全", "asyncio + Temporal SDK 成熟度不如 Go"],
+                ["**Agent Core**", "Rust", "WASI 沙箱执行、cgroups 资源限制、系统级超时", "编译期内存安全、原生 wasmtime 沙箱、线程级低开销隔离", "无法提供同级别内存与沙箱安全隔离"],
+                ["**LLM Service**", "Python", "多 Provider 调用、工具选择、Embedding/Qdrant、流式输出", "OpenAI/Anthropic/向量库 SDK 永远第一梯队更新", "本身就是 Python 生态主场"]
+              ]
+            }
+          },
+          {
+            "title": "20.2 Orchestrator (Go)：四步启动顺序与优先级队列",
+            "summary": "Shannon 的 `go/orchestrator/main.go` 精心编排了启动顺序以适配 Kubernetes 探针，并支持通过 `PRIORITY_QUEUES=on` 拆分四级任务队列（默认单队列 `shannon-tasks` 并发 10/10）。",
+            "points": [
+              "启动步 1 健康端点最先起（默认 8081）：在连 DB 和 Temporal 之前先响应 K8s 探针，防止启动慢导致 Pod 被误杀陷入 CrashLoop",
+              "启动步 2 数据库连接并向健康管理器注册检查器",
+              "启动步 3 后台两步连 Temporal：goroutine 先做最多 60 次轻量 TCP 探活（2s 超时、1s 间隔），再循环用 Temporal SDK 拨号（退避 1s→2s→3s…上限 15s）",
+              "启动步 4 启动 Worker：`PRIORITY_QUEUES=on` 时启用 `critical`(12/12 实时请求)、`high`(10/10 重要任务)、`tasks`(8/8 常规后台)、`low`(4/4 报告与清理)"
+            ]
+          },
+          {
+            "title": "20.3 & 20.4 Agent Core (Rust) 与 LLM Service (Python)",
+            "summary": "Agent Core 通过 `protos/agent/agent.proto` 暴露 `ExecuteTask`、`StreamExecuteTask` 等 gRPC 接口，每次请求由 Orchestrator 动态下发 `AgentConfig`（`max_iterations`、`timeout_seconds`、`enable_sandbox`、`memory_limit_mb`）。LLM Service 是 FastAPI 服务，核心端点为 `POST /agent/query` 和 `POST /embeddings/`（默认 `text-embedding-3-small`）。",
+            "points": [
+              "工具执行边界：Agent Core 自身仅运行 `calculator` 与 WASI（或 Firecracker）沙箱代码执行；搜索等其余工具全部转发至 LLM Service 的 `/tools/execute`",
+              "危险工具拦截实情：虽然 proto 定义了 `ToolCapability.is_dangerous = 9`，但当前版本 Agent Core 的 `DiscoverTools`/`GetToolCapability` 为空实现；真正生效的是 LLM Service 工具元数据里的 `dangerous` 字段——`bash`、`file_write`、`file_edit`、`file_delete` 标为危险，默认隐藏且直调时 gateway 返回 403；Python 代码执行器因跑在 WASI 沙箱内不标危险"
+            ]
+          },
+          {
+            "title": "20.5 & 20.6 层间通信、超时层级与配置热重载",
+            "summary": "跨层可观测性依赖自动传播的 Workflow ID；稳定性依赖递减超时；运维敏捷性依赖热重载与环境变量覆盖。",
+            "code": "// 通过 http.RoundTripper 自动注入 Workflow ID 与 Run ID（interceptors/workflow_interceptor.go）\ninfo := activity.GetInfo(req.Context())\nif info.WorkflowExecution.ID != \"\" {\n    req.Header.Set(\"X-Workflow-ID\", info.WorkflowExecution.ID)\n    req.Header.Set(\"X-Run-ID\", info.WorkflowExecution.RunID)\n}\nreturn w.base.RoundTrip(req)",
+            "points": [
+              "超时由外向内递减：Orchestrator `120s` → Agent Core `60s` → LLM Service `30s`；若内层比外层长，外层先断导致内层算力白费",
+              "配置热重载：主配置变更自动重建健康检查参数与策略引擎；`models.yaml` 变更即时刷新模型定价并在下次计费生效",
+              "环境变量优先：如 `os.Getenv(\"JWT_SECRET\")` 覆盖配置文件值，便于 K8s Secret 注入敏感凭据"
+            ]
+          },
+          {
+            "title": "20.7 & 20.8 完整请求流转与四大架构坑",
+            "summary": "一次“分析某 AI 公司”请求从 Orchestrator 创建 ResearchWorkflow、拆解维度，经 gRPC 到 Agent Core 跑限额循环，再经 HTTP 到 LLM Service 调搜索/LLM/Qdrant，最终回到 Orchestrator 评估覆盖率与综合。落地需防四坑：",
+            "points": [
+              "坑 1 跨层无事务一致性：裸调三层服务中途失败会留下半截状态，必须把每步封装成 Temporal Activity 由引擎负责重试恢复",
+              "坑 2 资源泄漏与优雅退出顺序：gRPC 连接必写 `defer conn.Close()`；关闭顺序须为 `grpcServer.GracefulStop()` → 停 Temporal Worker → 关后台服务 → `defer` 关 DB",
+              "坑 3 跨层配置不一致：Orchestrator 预算 10,000 tokens 而 LLM Service 设 `max_tokens=20000` 会导致输出被硬截断，须集中管理或启动互检",
+              "坑 4 跨层排障黑盒：必须统一用 Workflow ID 关联日志 + 每层吐指标 + OpenTelemetry 分布式追踪"
+            ],
+            "links": [
+              {
+                "label": "【必读】docs/multi-agent-workflow-architecture.md（系统全局架构图）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/docs/multi-agent-workflow-architecture.md",
+                "note": "看 Router / Strategy / Pattern 三层全局分工"
+              },
+              {
+                "label": "【选读】go/orchestrator/main.go（启动顺序与优雅退出）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/main.go",
+                "note": "看健康检查最先启动、Temporal 两步连接与优雅收尾顺序"
+              },
+              {
+                "label": "【选读】internal/health/manager.go（健康检查管理器）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/health/manager.go",
+                "note": "看 Critical 与 Non-Critical 依赖检查机制"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在三层架构中，为什么超时时间必须“由外向内递减”（如 Orchestrator 120s → Agent Core 60s → LLM Service 30s）？",
+            "options": [
+              "A. 如果内层超时比外层长，外层会先超时断开，内层仍在消耗算力与 Token 却无人接收结果",
+              "B. 因为 gRPC 协议规定超时不能大于 60 秒",
+              "C. 为了让内层永远比外层更容易失败"
+            ],
+            "answer_index": 0,
+            "explanation": "外层必须留足余量覆盖内层调用与重试，否则外层先放弃会造成内层资源白费与幽灵执行。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么 Shannon 的 `go/orchestrator/main.go` 要在连接数据库和 Temporal 之前，最先启动健康检查 HTTP 服务（8081 端口）？",
+            "options": [
+              "A. 因为 Go 语言要求 HTTP 服务必须在数据库之前初始化",
+              "B. 防止容器启动后 Kubernetes 探针因连不上健康端点而误判 Pod 不健康，导致反复杀掉重启陷入死循环",
+              "C. 为了跳过数据库的健康检查"
+            ],
+            "answer_index": 1,
+            "explanation": "K8s 容器一启动就会发探针，先拉起健康管理器与 HTTP 端点再异步连接外部依赖，能避免启动期误杀。"
+          },
+          {
+            "id": "q3",
+            "question": "在当前 Shannon 实现中，为什么 Python 代码执行器没有被标为 `dangerous`，而 `bash`、`file_write` 被标为 `dangerous`？",
+            "options": [
+              "A. 因为 Python 代码执行器运行在 Rust Agent Core 的 WASI 沙箱隔离环境中，而 `bash`/文件写操作直接触及宿主环境",
+              "B. 因为 Python 语言本身不能读取文件",
+              "C. 因为 LLM Service 不支持拦截 Python 工具"
+            ],
+            "answer_index": 0,
+            "explanation": "WASI 沙箱提供了内存、CPU 与能力隔离，降低了执行不可信代码的风险；危险工具则由 LLM Service 元数据隐藏并在 gateway 返回 403。"
+          },
+          {
+            "id": "q4",
+            "question": "如果一个工具在单体 Python Agent 进程中直接执行并触发了 8GB OOM，三层架构中的哪一层专门用来防止它拖垮编排服务？",
+            "options": [
+              "A. LLM Service 的 FastAPI 路由层",
+              "B. Agent Core（Rust）的 WASI 沙箱 + cgroups 内存/资源限制层",
+              "C. 前端浏览器的 LocalStorage"
+            ],
+            "answer_index": 1,
+            "explanation": "Rust Agent Core 通过 WASI 沙箱与 `memory_limit_mb`/cgroups 资源隔离，把危险与高耗资源操作限制在受控边界内。"
+          }
+        ]
+      }
+    }
+  ]
+}

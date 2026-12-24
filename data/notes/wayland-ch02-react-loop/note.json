@@ -1,0 +1,194 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch02-react-loop",
+  "title": "第 2 章：ReAct 循环",
+  "tl_dr": "ReAct（Reason → Act → Observe）是 Agent 的心脏，把“一口气瞎蒙”变成“查证 + 证据 + 可回滚”；但生产级落地真正靠的是六大终止条件、预算/超时硬护栏与防死循环配置。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC02%E7%AB%A0-ReAct%E5%BE%AA%E7%8E%AF/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "生产架构", "ReAct", "Go"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 1 · Agent 基础（Ch 01 - 02）",
+  "order": 2,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "ReAct = Reasoning（推理）+ Acting（行动）的交织循环。它不是“自动变正确的魔法”，而是把瞎猜变成可查证、可纠错、可追溯的迭代过程；预算、终止条件和验收才是生产底线。",
+        "takeaways": [
+          "解决 LLM 两大天生缺陷（信息过时 + 一口气说完不验证）：获取新信息、中途修正错误、过程全程可追溯",
+          "六大终止条件分层：用户中断（最高）→ 预算/超时（硬护栏）→ 最大轮数 → 最小轮数防偷懒 → 任务完成 → 结果收敛提前停",
+          "生产四大高频坑：无限循环（需 MaxIterations + 相似性检测）、过早放弃（需 MinIterations）、Token 爆炸（需 ObservationWindow）、想做脱节"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "ReAct 闭环与终止判定",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "生产级 ReAct 循环（含预算/超时硬护栏与收敛提前停）",
+        "code": "flowchart TD\n  Goal[\"用户目标 + 历史观察\"] --> Reason[\"1. Reason 思考<br/>分析现状与下一步理由\"]\n  Reason --> Act[\"2. Act 行动<br/>调用搜索/读文件/查日志\"]\n  Act --> Obs[\"3. Observe 观察<br/>写入滑动窗口 ObservationWindow\"]\n  Obs --> Guard{\"硬护栏触发?<br/>用户中断 / Token超预算 / 超时 / 达MaxIter\"}\n  Guard -->|\"是\"| Stop[\"强制安全终止\"]\n  Guard -->|\"否\"| MinCheck{\"达到 MinIterations?\"}\n  MinCheck -->|\"否: 防偷懒\"| Reason\n  MinCheck -->|\"是\"| Conv{\"LLM宣布完成 或 结果收敛(areSimilar)?\"}\n  Conv -->|\"是\"| Done[\"校验有证据后输出报告\"]\n  Conv -->|\"否\"| Reason"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（2.1 - 2.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "2.1 & 2.2 为什么 ReAct 循环有效？（竞品定价案例 + 学术基石）",
+            "summary": "面对“调查竞争对手定价策略”，普通 ChatGPT 只会背“成本加成/价值定价”百科；ReAct 会先追问具体对手名 → 搜官网定价页 → 读真实价格 → 对比输出。2022 年 ReAct 论文证明：推理与行动交织远强于单一模式。",
+            "table": {
+              "headers": ["模式", "特点", "核心局限 / 优势"],
+              "rows": [
+                ["只推理不行动（CoT）", "一步步纯思考", "想得很好，但拿不到外部新信息，易过时/幻觉"],
+                ["只行动不推理（裸 Function Calling）", "直接调工具", "缺乏全局思考，容易盲目瞎调工具"],
+                ["推理 + 行动（ReAct）", "Reason → Act → Observe 交织", "可获取新信息、可中途纠错、每步轨迹可追溯 Debug"]
+              ]
+            },
+            "tip": "核心认知：ReAct 做的不是“自动变正确”，而是把“猜”变成“查 + 证据 + 可回滚”。"
+          },
+          {
+            "title": "2.4 什么时候该停？六种终止条件与 Go 判定代码",
+            "summary": "停太早任务没干完，停太晚 Token 烧光。生产环境必须把“用户中断”和“预算/超时”作为最高优先级硬护栏。",
+            "table": {
+              "headers": ["终止条件", "说明", "优先级"],
+              "rows": [
+                ["用户中断", "用户主动取消任务", "最高"],
+                ["预算耗尽 / 超时", "达到 Token 成本上限或端到端时延上限", "高（硬护栏）"],
+                ["任务完成", "LLM 明确输出完成信号（且满足最小轮数）", "高"],
+                ["结果收敛", "连续两次观察高度相似（如 areSimilar），无新进展", "中（提前停省钱）"],
+                ["最大轮数 MaxIterations", "达到预设迭代上限（生产建议 10-15）", "兜底"]
+              ]
+            },
+            "code": "func shouldStop(state *ReactState) bool {\n    if state.UserCanceled { return true }                          // 0. 用户中断\n    if state.TokensUsed >= state.Config.TokenBudget { return true } // 0.5 预算硬护栏\n    if time.Since(state.StartTime) > state.Config.Timeout { return true }\n    if state.Iteration >= state.Config.MaxIterations { return true } // 1. 最大轮数兜底\n    if state.Iteration < state.Config.MinIterations { return false } // 2. 未达最小轮数不许停\n    if containsCompletionSignal(state.LastThought) { return true }   // 3. 模型宣布完成\n    if isResultConverged(state.Observations) { return true }         // 4. 结果收敛提前停\n    return false\n}"
+          },
+          {
+            "title": "2.5 完整工程调试案例：4 轮定位 API 500 空指针",
+            "summary": "没有 ReAct 时，LLM 只会背诵“数据库连接失败/内存不足”等常见 500 原因；ReAct 通过真实查日志 + 读源码，4 轮精准定位问题并给出可落地的修复代码。",
+            "code": "[第 1 轮] 思考: 500 多为服务端异常 -> 行动: tail -n 50 /var/log/app.log -> 观察: NPE at UserService.java:45\n[第 2 轮] 思考: 查第 45 行源码 -> 行动: 读取 UserService.java 40-50 行 -> 观察: user.getProfile().getName()\n[第 3 轮] 思考: getProfile() 可能为 null -> 行动: 生成空值检查 / Optional 修复建议\n[第 4 轮] 思考: 根因与方案齐备 -> 行动: 输出带代码定位的最终报告 -> 终止"
+          },
+          {
+            "title": "2.6 生产级关键配置（Shannon 双层参数设计）",
+            "summary": "Shannon 把“循环形态参数（ReactConfig）”与“跨模式通用预算护栏（Options.BudgetAgentMax）”清晰解耦，并额外实现了“收敛提前停”与“要证据再收工”。",
+            "code": "type ReactConfig struct {\n    MaxIterations     int // 防无限循环（生产建议 10-15）\n    MinIterations     int // 防第一轮偷懒瞎编（建议 >= 1）\n    ObservationWindow int // 滑动窗口只保留最近 N 条观察（如最近 5 条），防 Token 爆炸\n}\n\ntype Options struct {\n    BudgetAgentMax int // 跨 ReAct / CoT / Debate / ToT 统一的 Token 预算护栏\n}",
+            "points": [
+              "为什么预算不放进 ReactConfig？因为 CoT、Debate、ToT 都需要受同一套预算约束，抽离到通用 Options 更易治理",
+              "提前停（Early Stop）：通过廉价启发式 `areSimilar` 检测连续两次 observation 高度相似时主动止损，不必烧光 MaxIterations",
+              "要证据再收工：Research 模式下检查 `toolExecuted` 与 `observations` 非空，防止模型没查就宣称完成"
+            ]
+          },
+          {
+            "title": "2.7 生产踩坑清单（4 大经典坑与解法）",
+            "summary": "把 ReAct 放进真实生产流量后，90% 的故障都逃不出这四个坑。",
+            "table": {
+              "headers": ["经典坑", "典型症状", "根因", "工程解法"],
+              "rows": [
+                ["坑 1：无限循环", "反复搜同一个词停不下来", "搜索词和结果都不变，模型没意识到在重复", "MaxIterations + 相似性检测 areSimilar + Prompt 提醒换策略"],
+                ["坑 2：过早放弃", "第 1 轮就说完成了，其实没调工具", "LLM 偷懒直接靠旧记忆编答案", "设 MinIterations >= 1 + 强制工具取证约束"],
+                ["坑 3：Token 爆炸", "几轮后上下文暴涨、费用失控", "每次观察全文无限拼接", "限制 ObservationWindow + 早期观察压缩摘要 + BudgetAgentMax"],
+                ["坑 4：想做脱节", "Reason 想的与 Act 调的工具对不上", "两阶段 Prompt 衔接断裂", "在 Act 阶段显式引用上一步输出 `{thought}`"]
+              ]
+            }
+          },
+          {
+            "title": "2.8 主流框架实现对比 & Shannon Lab 必读源码",
+            "summary": "所有框架底层都是“思考 → 行动 → 观察”，差异在于循环控制粒度、持久化与治理能力。快速原型可用 LangChain，生产系统建议 LangGraph 或像 Shannon 一样自建可控循环。",
+            "table": {
+              "headers": ["框架", "实现方式", "特点"],
+              "rows": [
+                ["LangChain", "`create_agent()`", "生态最广，适合快速原型"],
+                ["LangGraph", "状态图 + 节点", "流程可控、可视化调试好，适合生产"],
+                ["OpenAI / Anthropic", "原生 Function Calling / Tool Use", "延迟低、最贴近底层控制"],
+                ["AutoGPT", "高度自主自定义循环", "自由度高但生产稳定性差"]
+              ]
+            },
+            "links": [
+              {
+                "label": "【必读】patterns/react.go（Shannon Go 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/react.go",
+                "note": "搜索 Phase 1/2/3 与 shouldStopReactLoop，把循环和“提前停”理由直接对上号"
+              },
+              {
+                "label": "【选读】patterns/options.go",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/options.go",
+                "note": "看 BudgetAgentMax 如何作为跨模式统一预算护栏"
+              },
+              {
+                "label": "【选读】strategies/react.go",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/strategies/react.go",
+                "note": "看 ReactWorkflow 如何加载配置、注入 Memory 并驱动 ReactLoop"
+              },
+              {
+                "label": "【延伸阅读】Shannon Pattern Usage Guide",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/docs/pattern-usage-guide.md",
+                "note": "从使用者视角看各类推理模式的配置方法"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 ReAct 循环的六种终止条件中，为什么用户中断、预算耗尽和超时要放在最高优先级检查？",
+            "options": [
+              "A. 它们是硬护栏，必须在任何情况下兜底止损，防止失控烧光成本或无限卡死",
+              "B. 因为 Go 语言的 if 语句只能写三个条件",
+              "C. 为了让 Agent 第一轮就直接退出不干活"
+            ],
+            "answer_index": 0,
+            "explanation": "硬护栏保障生产系统的成本与时延底线，优先级必须高于模型自身的完成信号。"
+          },
+          {
+            "id": "q2",
+            "question": "配置 MinIterations = 1 主要用来防哪个生产高频坑？",
+            "options": [
+              "A. Token 爆炸",
+              "B. 过早放弃（LLM 偷懒不调用工具，第一轮直接靠旧知识瞎编答案）",
+              "C. 网络 DNS 解析失败"
+            ],
+            "answer_index": 1,
+            "explanation": "MinIterations 强制 Agent 至少走完一次真正的工具调用与观察，避免空口瞎编。"
+          },
+          {
+            "id": "q3",
+            "question": "为什么 Shannon 把 BudgetAgentMax 放在通用的 Options 里，而不是放进 ReactConfig？",
+            "options": [
+              "A. 因为 Go 结构体字段不能超过 3 个",
+              "B. 因为预算护栏不是 ReAct 专属，CoT、Debate、ToT 等所有推理模式都需要受同一套预算约束",
+              "C. 因为 ReAct 循环不消耗任何 Token"
+            ],
+            "answer_index": 1,
+            "explanation": "将跨模式横切关注点（预算、超时）抽离到通用 Options 能保证整套系统治理一致。"
+          },
+          {
+            "id": "q4",
+            "question": "面对多轮 ReAct 导致的“上下文暴涨 / Token 爆炸”，最直接有效的配置手段是？",
+            "options": [
+              "A. 把 ObservationWindow 设为无穷大",
+              "B. 限制 ObservationWindow（仅保留最近 N 条观察）+ 对早期观察做摘要压缩 + 设预算上限",
+              "C. 删除所有 Reason 思考阶段"
+            ],
+            "answer_index": 1,
+            "explanation": "滑动窗口截断 + 早期摘要压缩 + 硬预算护栏是控制多轮 ReAct 上下文膨胀的黄金组合。"
+          }
+        ]
+      }
+    }
+  ]
+}

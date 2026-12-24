@@ -1,0 +1,227 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch23-token-budget",
+  "title": "第 23 章：Token 预算控制",
+  "tl_dr": "Token 预算是 Agent 系统的成本防火墙：通过 Task/Session/Agent 三级预算、Workflow 层背压减速与用户级熔断器叠加防线，配合输入/输出分离计费、`RunID-ActivityID` 幂等键及双路径 Guard 记录，彻底杜绝成本失控与重试重复计费。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC23%E7%AB%A0-Token%E9%A2%84%E7%AE%97%E6%8E%A7%E5%88%B6",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Token 预算", "Go", "Temporal", "背压与熔断"],
+  "reading_minutes": 13,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 8 · 企业级特性（Ch 23 - 26）",
+  "order": 23,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Token 预算能大幅降低成本失控概率，但单靠一个上限数字不够——生产级防线需要“熔断器 → 三级预算 → Workflow 层背压 → 幂等记账”多层组合。",
+        "takeaways": [
+          "三级预算协同防失控：Task（单任务默认 10K）防变态单任务、Session（4 倍任务预算，默认 50K）防小任务累计、Agent 防多智能体协作时单 Agent 独占",
+          "三道保护顺序叠加：先查用户级熔断器（Closed/Half-Open/Open），再做硬/软/审批三级预算检查，最后按使用率触发背压减速（80% 起 50ms→5000ms），且延迟必须在 Workflow 层用 `workflow.Sleep` 执行",
+          "输入/输出必须分离计费（Output 通常贵 2–5 倍，合并算易偏差 30%+）；`CostForSplit` 支持本地零成本模型（Ollama）与多级回退",
+          "防重复计费两大关键：`IdempotencyKey` 用 `RunID-ActivityID`（严禁加 `info.Attempt`），且在 Pattern 层用 `if budgetPerAgent <= 0` 的 Guard 避免与 Activity 双重记账"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "预算控制与双路径记账流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "熔断器 → 三级预算检查 → Workflow 层背压 → 预算感知执行与幂等双路径记账",
+        "code": "flowchart TD\n  Req[\"Agent 执行请求\"] --> CB{\"1. 用户级熔断器<br/>Closed / Half-Open / Open\"}\n  CB -->|\"Open 或超 Half-Open 限额\"| Reject[\"直接拒绝<br/>(Circuit Breaker Open)\"]\n  CB -->|\"放行\"| Check[\"2. CheckBudget 三级检查<br/>Task / Session / Agent\"]\n  Check -->|\"超限且 HardLimit=true\"| Deny[\"立即终止返回失败\"]\n  Check -->|\"达到 WarningThreshold(0.8)\"| Warn[\"发送 BUDGET_THRESHOLD 事件\"]\n  Check --> BP[\"3. 计算背压延迟<br/>80%~100%+ -> 50ms~5000ms\"]\n  BP --> WFSleep[\"Workflow 层 workflow.Sleep<br/>(严禁在 Activity 层 time.Sleep)\"]\n  WFSleep --> Exec[\"ExecuteAgentWithBudget<br/>注入 max_tokens 与 model_tier\"]\n  Exec --> Rec[\"4. RecordUsage 幂等记账<br/>Key = RunID + ActivityID (不含 Attempt)<br/>CostForSplit 分离 Input/Output\"]\n  Rec --> Guard{\"Pattern 层 Guard<br/>budgetPerAgent <= 0?\"}\n  Guard -->|\"是(预算禁用)\"| PatRec[\"Pattern 层补记 Token 用量\"]\n  Guard -->|\"否(预算启用)\"| Done[\"跳过, 避免重复记账\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（23.1 - 23.12）",
+      "payload": {
+        "items": [
+          {
+            "title": "23.1 - 23.3 三级预算体系、`TokenBudget` 与 `BudgetManager`",
+            "summary": "多 Agent Research 任务未设预算极易并行爆出 30 倍账单（预期 $0.50 实花 $15）。Shannon 通过 Task/Session/Agent 三级预算与三种执行模式分层控制，并在 `BudgetManager` 中按预算层、保护层、审计层组织状态。",
+            "table": {
+              "headers": ["预算级别 / 模式", "控制对象 / 行为", "默认值或触发条件", "核心用途"],
+              "rows": [
+                ["Task 级", "单次任务", "`token_budget_per_task`（默认 10K）", "防止单个变态任务拖垮系统"],
+                ["Session 级", "会话累计", "任务预算的 4 倍（默认 50K）", "控制多轮交互累计成本"],
+                ["Agent 级", "单 Agent 执行", "按任务均分或加权（预留 10-20% 综合缓冲）", "防止多 Agent 协作时某 Agent 独占预算"],
+                ["`HardLimit`", "超限立即终止", "`CanProceed = false`", "成本敏感的批量任务"],
+                ["`WarningThreshold`", "预警并继续", "默认 `0.8`（发 `BUDGET_THRESHOLD` 事件）", "交互式任务，给用户反应时间"],
+                ["`RequireApproval`", "超限时暂停等待审批", "`RequireApproval = true`", "高价值任务，需人工决策"]
+              ]
+            },
+            "code": "type TokenBudget struct {\n    TaskBudget        int\n    TaskTokensUsed    int\n    SessionBudget     int\n    SessionTokensUsed int\n    EstimatedCostUSD  float64\n    ActualCostUSD     float64\n    HardLimit         bool    // 超出时立即终止\n    WarningThreshold  float64 // 0.8 = 80% 时预警\n    RequireApproval   bool    // 超出时等待审批\n}\n\n// CheckBudget 使用 Double-Check Locking：先读锁查询，不存在再写锁二次检查并初始化\nif taskTokensUsed+estimatedTokens > taskBudget {\n    if hardLimit {\n        result.CanProceed = false\n        result.Reason = fmt.Sprintf(\"Task budget exceeded: %d/%d tokens\",\n            taskTokensUsed+estimatedTokens, taskBudget)\n    } else {\n        result.RequireApproval = requireApproval\n        result.Warnings = append(result.Warnings, \"Task budget will be exceeded\")\n    }\n}",
+            "points": [
+              "预算层：按 session 和 user 存放的 `TokenBudget` map，由 `sync.RWMutex` 保护，配合 Double-Check Locking 应对高并发初始化",
+              "保护层：背压参数（默认阈值 0.8、最大延迟 5000ms）、按用户粒度的限流器与熔断器",
+              "审计层：`processedUsage` 记录每个幂等键处理时间并保留 1 小时，防短时重试重复计费"
+            ]
+          },
+          {
+            "title": "23.4 & 23.5 背压控制与用户级熔断器（三道防线叠加）",
+            "summary": "背压是“减速”（接近上限时渐进增加延迟而非粗暴拒绝），熔断器是“紧急刹车”（连续超限时暂时拒绝）。检查严格按“先熔断器 → 再预算 → 最后背压”叠在一起执行。",
+            "table": {
+              "headers": ["会话预算使用率", "背压延迟策略", "运行状态"],
+              "rows": [
+                ["`< 80%`", "0ms（无延迟）", "畅通"],
+                ["`80% - 85%`", "50ms", "轻微减速"],
+                ["`85% - 90%`", "300ms", "明显减速"],
+                ["`90% - 95%`", "750ms", "大幅减速"],
+                ["`95% - 100%`", "1500ms", "严重拥堵"],
+                ["`>= 100%`", "5000ms（默认上限）", "最大延迟"]
+              ]
+            },
+            "code": "// Activity 只返回延迟值，绝不在 Activity 里 Sleep！\n// 在 Workflow 层（middleware_budget.go）执行确定性等待：\nif res.BackpressureActive && res.BackpressureDelay > 0 {\n    if err := workflow.Sleep(ctx, time.Duration(res.BackpressureDelay)*time.Millisecond); err != nil {\n        return nil, err // 支持 Temporal 重放与取消\n    }\n}\n\ntype CircuitBreakerConfig struct {\n    FailureThreshold int           // 连续失败触发熔断次数（默认 5）\n    ResetTimeout     time.Duration // 熔断后尝试恢复时间（默认 60s）\n    HalfOpenRequests int           // 半开状态允许测试请求数（默认 1）\n}",
+            "points": [
+              "为什么严禁在 Activity 层 `time.Sleep`：Activity 占用有限的 Worker 槽位，预算压力大时恰是背压高发期，会迅速耗尽 Worker 导致雪崩",
+              "`workflow.Sleep` 是确定性的、不占 Worker 槽位、支持 Temporal 重放且可随时被取消",
+              "熔断器三态：Open 直接拒绝并在超过 `ResetTimeout` 后转为 Half-Open；Half-Open 仅放行 `HalfOpenRequests` 个探测请求；Closed 才继续走预算与背压检查"
+            ]
+          },
+          {
+            "title": "23.6 分离输入/输出计费（`CostForSplit`）",
+            "summary": "不同模型的 Output Token 通常比 Input 贵 2–5 倍（如 GPT-4 为 1:2、Claude Sonnet 为 1:5），按“总 Token × 合并单价”计费极易与实际账单偏差 30% 以上。Shannon 通过 YAML 管理模型定价并用 `CostForSplit` 分离计费。",
+            "table": {
+              "headers": ["模型（示意）", "Input / 1K", "Output / 1K", "输入输出价差比"],
+              "rows": [
+                ["GPT-4", "$0.03", "$0.06", "1 : 2"],
+                ["Claude Sonnet", "$0.003", "$0.015", "1 : 5"]
+              ]
+            },
+            "code": "# config/models.yaml\npricing:\n  defaults:\n    combined_per_1k: 0.005   # 未知模型回退单价\n  models:\n    anthropic:\n      claude-sonnet-4-20250514:\n        input_per_1k: 0.00300\n        output_per_1k: 0.01500",
+            "points": [
+              "`CostForSplit` 四级回退顺序：① 输入/输出单价均为 0（如本地 Ollama）→ 返回 0；② 两者均配置 → 分别乘以各自单价求和；③ 仅配置合并单价 → 总 tokens × 合并单价；④ 查无此模型 → 总 tokens × 默认单价",
+              "Token 估算与实际常有 20%+ 误差，可结合 `tiktoken` 提高预估精度"
+            ]
+          },
+          {
+            "title": "23.7 & 23.8 幂等记账与 `ExecuteAgentWithBudget` 四步生命周期",
+            "summary": "Temporal 会在网络抖动或返回丢失时自动重试 Activity，若记账不幂等就会导致同一次 LLM 调用被双倍计费。同时必须分清幂等键保护的是“记账”而非“模型调用”。",
+            "code": "func (b *BudgetActivities) RecordTokenUsage(ctx context.Context, input TokenUsageInput) error {\n    info := activity.GetInfo(ctx)\n    // 正确：RunID + ActivityID，同一 Activity 重试时不变\n    // 严禁拼接 info.Attempt：每次重试都会变化，导致重复计费\n    idempotencyKey := fmt.Sprintf(\"%s-%s\",\n        info.WorkflowExecution.RunID, info.ActivityID)\n\n    usage := &budget.BudgetTokenUsage{ /* ... */ IdempotencyKey: idempotencyKey }\n    return b.budgetManager.RecordUsage(ctx, usage)\n}\n\n// ExecuteAgentWithBudget 第 4 步：记账失败只打日志，不返回 error！\nerr = b.budgetManager.RecordUsage(ctx, usage)\nif err != nil {\n    b.logger.Error(\"Failed to record usage after agent execution\", zap.Error(err))\n}",
+            "points": [
+              "`ExecuteAgentWithBudget` 四步：① 用 `MaxTokens` 预检 `CheckBudget`（超限直接返回失败结果不调模型）；② 注入 `max_tokens`/`model_tier` 执行 Agent（回报超 `MaxTokens` 时打警告并封顶）；③ 生成 `RunID-ActivityID` 幂等键；④ 记录实际模型/服务商/输入输出 tokens",
+              "为什么第 4 步 `RecordUsage` 失败不能返回 error：一旦返回 error，Temporal 会重试整个 Activity，导致 LLM 被再调一次且服务商二次收费，而幂等键反倒会把第二次记账丢弃",
+              "Shannon 仅在内存保留 1 小时内见过的幂等键，防的是短时重试而非数日后的重放"
+            ]
+          },
+          {
+            "title": "23.9 & 23.10 双路径记录（Guard Pattern）、配置体系与监控告警",
+            "summary": "启用预算时由 `ExecuteAgentWithBudget` 内部记账，禁用预算时由 Workflow Pattern 层补记；若不加 Guard 保护就会出现双重记账。",
+            "table": {
+              "headers": ["场景", "Activity 记录", "Pattern 记录", "结果"],
+              "rows": [
+                ["预算启用（无 Guard）", "是", "是", "重复记账！"],
+                ["预算启用（有 Guard）", "是", "否（Guard 跳过）", "正确"],
+                ["预算禁用", "否", "是", "正确"]
+              ]
+            },
+            "code": "// patterns/execution/parallel.go & sequential.go\nif budgetPerAgent <= 0 { // Guard：仅在预算禁用时由 Pattern 层记录\n    _ = workflow.ExecuteActivity(ctx, constants.RecordTokenUsageActivity, ...)\n}\n\n# config/features.yaml（可被 BACKPRESSURE_THRESHOLD 等环境变量覆盖）\nbudget:\n  backpressure:\n    threshold: 0.8\n    max_delay_ms: 5000\n  circuit_breaker:\n    failure_threshold: 5\n    reset_timeout_ms: 60000\n    half_open_requests: 1",
+            "points": [
+              "5 个核心监控指标：`budget_tokens_used` (Counter)、`budget_cost_usd` (Counter)、`budget_exceeded_total` (Counter)、`backpressure_delay_seconds` (Histogram)、`circuit_breaker_state` (Gauge: 0=closed, 1=half-open, 2=open)",
+              "2 条核心告警：Warning（`budget_exceeded_total` 连续 5 分钟每秒增长 > 0.1）；Critical（`circuit_breaker_state == 2` 持续 1 分钟，带 user_id 标签）"
+            ]
+          },
+          {
+            "title": "23.11 & 23.12 四大常见坑、框架对比与 Shannon 源码导航",
+            "summary": "多数开源框架将预算控制留给用户自行实现，而在生产环境中预算与并发/重试耦合极深，以下四个工程坑最常引发线上事故。",
+            "table": {
+              "headers": ["框架", "预算控制方式", "背压支持", "熔断器", "幂等性"],
+              "rows": [
+                ["Shannon", "三级预算（Task/Session/Agent）", "内置", "内置", "IdempotencyKey"],
+                ["LangChain", "Callback 手动实现", "无", "无", "无"],
+                ["LangGraph", "通过 State 手动实现", "需自写", "需自写", "需自写"],
+                ["CrewAI", "`max_rpm`/`max_tokens`", "有限", "无", "无"],
+                ["AutoGen", "无内置", "无", "无", "无"]
+              ]
+            },
+            "points": [
+              "坑 1 遗忘幂等性或把 `Attempt` 放进 Key：网络抖动触发 Temporal 重试时账单瞬间翻倍",
+              "坑 2 在 Activity 层 `time.Sleep`：预算紧张触发背压时占满 Worker 槽位导致系统瘫痪",
+              "坑 3 无锁并发更新 `sessionBudgets[id].TaskTokensUsed += tokens`：多 goroutine 竞态丢账，必须加 `bm.mu.Lock()`",
+              "坑 4 用写死绝对值（如 `> 10000`）判断超限而非使用比例（`>= 0.8`）：误伤 100K 配额的 VIP 用户"
+            ],
+            "tip": "超支处理优先采用 Graceful Degradation（预警 + 背压减速 + 人工审批）而非直接报错，既保护钱包又保住用户体验。",
+            "links": [
+              {
+                "label": "【必读】activities/budget.go（预算感知执行与幂等记账）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/budget.go",
+                "note": "看 ExecuteAgentWithBudget 流程与 idempotencyKey 生成"
+              },
+              {
+                "label": "【选读】docs/token-budget-tracking.md（双路径 Guard 模式）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/docs/token-budget-tracking.md",
+                "note": "搜索 Guard Pattern 理解 Workflow Pattern 如何避免重复记账"
+              },
+              {
+                "label": "【选读】pricing/pricing.go（输入输出分离计费）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/pricing/pricing.go",
+                "note": "看 CostForSplit 的四级定价回退逻辑"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Temporal + Shannon 架构中，为什么背压延迟必须在 Workflow 层用 `workflow.Sleep`，而不能在检查预算的 Activity 里直接 `time.Sleep`？",
+            "options": [
+              "A. Activity 里的 `time.Sleep` 会持续占用有限的 Worker 槽位，在背压高发期迅速耗尽 Worker；`workflow.Sleep` 是确定性的、不占槽位且支持重放和取消",
+              "B. Go 语言在 Activity 中不支持 `time.Sleep`",
+              "C. `workflow.Sleep` 比 `time.Sleep` 延迟时间更长"
+            ],
+            "answer_index": 0,
+            "explanation": "预算吃紧时正是背压频繁触发的时刻，如果在 Activity 层 Sleep，大量被减速的请求会瞬间占满 Worker 槽位导致整个集群雪崩。"
+          },
+          {
+            "id": "q2",
+            "question": "为防止 Temporal 重试导致重复计费，设计 `RecordTokenUsage` 的 `IdempotencyKey` 时为什么绝对不能包含 `info.Attempt`？",
+            "options": [
+              "A. `info.Attempt` 字符串太长会撑爆内存",
+              "B. 每次重试 `info.Attempt` 都会递增，导致每次重试生成不同的 Key，幂等去重失效从而被重复计费",
+              "C. `info.Attempt` 在首次执行时始终为空"
+            ],
+            "answer_index": 1,
+            "explanation": "幂等键应由 `WorkflowExecution.RunID + ActivityID` 组成，确保同一 Activity 的多次重试生成完全一致的 Key。"
+          },
+          {
+            "id": "q3",
+            "question": "在 `ExecuteAgentWithBudget` 执行完 Agent 后，如果调用 `RecordUsage` 记账失败，Shannon 为什么只记日志而不向上返回 error？",
+            "options": [
+              "A. 因为记账数据不重要，丢了也没关系",
+              "B. 返回 error 会触发 Temporal 重试整个 Activity，导致 LLM 被再次调用且服务商二次收费，而幂等键又会丢弃第二次记账",
+              "C. 因为 Go 函数不能在末尾返回 error"
+            ],
+            "answer_index": 1,
+            "explanation": "幂等键保护的是“用量记录”而不是“模型调用”；如果因记账失败触发整个执行 Activity 重试，会造成更严重的重复调用和真实扣费。"
+          },
+          {
+            "id": "q4",
+            "question": "Shannon 在 `parallel.go` 和 `sequential.go` 中加入 `if budgetPerAgent <= 0`（Guard Pattern）是为了解决什么问题？",
+            "options": [
+              "A. 防止当预算启用时，Activity 内部与 Workflow Pattern 层同时记录 Token 用量导致双倍记账",
+              "B. 当预算为负数时自动给用户退款",
+              "C. 强制所有任务都禁用预算控制"
+            ],
+            "answer_index": 0,
+            "explanation": "预算启用时由 `ExecuteAgentWithBudget` 负责记录，预算禁用时才由 Pattern 层补记，通过 Guard 保证双路径互斥、绝不重复。"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch34-dag-to-agent-loop",
+  "title": "第 34 章：从 DAG 到 Agent Loop",
+  "tl_dr": "事前可知的控制流用 DAG，依赖运行时观察的控制流用 Agent Loop；生产系统最终收敛为“确定性外壳 + 自适应内核 + 确定性退出”，且长驻的是 Daemon 而非 per-turn 重建的 Loop，连续性由执行前落盘的 Session 与显式历史快照保证。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC34%E7%AB%A0-%E4%BB%8EDAG%E5%88%B0Agent-Loop",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Agent Loop", "DAG", "Daemon", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 34,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "“建个图不就行了”只适用于事前画得出来的控制流；一旦下一步取决于必须先动手才能拿到的观察，就必须收敛为“确定性外壳 + 自适应内核”，并牢记 Daemon 长驻而 Loop 每 Turn 重建。",
+        "takeaways": [
+          "选型分水岭：事前可知控制流用 DAG（可审计、可证明并行安全、故障归因到节点），依赖观察的控制流用 Loop；若图里三分之二节点都是“生产给了意外”才补上去的，就是选错了模型",
+          "生产收敛形态：认证、路由、Session 加载、Tool Registry/权限解析、历史快照与完成校验全部放在确定性外壳里——能用 `if` 判对的事绝不花一次模型调用",
+          "架构不变量：Daemon 长驻数周，但 Loop 是 per-turn 对象；跨轮连续性来自执行前就落盘的 Session 与追加新消息前截取的显式历史快照（且剥离上一轮 guardrail 提示），绝非对象生命周期",
+          "迭代上限（公开默认 40，从 25 调高）只是失控兜底而非控制流；退出应依赖确定性后置校验而非模型口头宣布完成"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "确定性外壳与自适应内核",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "生产级 Agent 执行收敛形态：确定性外壳包裹 per-turn 自适应内核",
+        "code": "flowchart TD\n  Req[\"每请求入口 RunAgent\"] --> Auth[\"确定性外壳: 认证 / 路由 / 加载或创建 Session\"]\n  Auth --> PersistPre[\"执行前写盘持久化 Session<br/>(防止中途崩溃留空洞)\"]\n  PersistPre --> Prep[\"构建 Tool Registry & 解析权限<br/>截取对话历史快照 (追加新消息前 + 剥离 guardrail)\"]\n  Prep --> NewLoop[\"构造全新 per-turn AgentLoop\"]\n  subgraph Core[\"自适应内核 (loop.Run)\"]\n    Obs[\"观察 Observation\"] --> Dec[\"决策 Decision\"]\n    Dec --> Act[\"行动 Action / Tool Call\"]\n    Act -->|\"未满足终止条件且未撞迭代上限\"| Obs\n  end\n  NewLoop --> Obs\n  Act -->|\"退出循环\"| Check[\"确定性完成校验<br/>(文件/测试/后置条件)\"]\n  Check --> PersistPost[\"持久化终态 Session 并发出回复\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（34.1 - 34.7）",
+      "payload": {
+        "items": [
+          {
+            "title": "34.1 & 34.2 从停不下来的图说起：DAG 与 Agent Loop 的本质分工",
+            "summary": "竞品调研流水线初版仅 5 个节点（`fetch_sources → extract_claims → cross_check → synthesize → format`），上线后因付费墙、扫描件 PDF OCR、供应商改字段、来源矛盾仲裁不断打补丁，半年膨胀到 40+ 节点且三分之二是在处理上线前根本列不出来的状态。反过来，把两年不变的 5 步夜间 ETL 硬包进 Agent Loop，每跑一次白花 12 次模型调用还可能飘掉必经步骤。根源在于没先问“控制流事前可不可知”。",
+            "table": {
+              "headers": ["维度", "DAG / 确定性图", "Agent Loop（自适应循环）"],
+              "rows": [
+                ["适用前提", "事前可命名所有节点、边固定不变、成功可确定性校验", "下一步动作取决于必须先执行才能拿到的运行时观察"],
+                ["分支来源", "作者在设计时穷举声明", "模型在运行时按策略动态给出（观察→决策→行动）"],
+                ["核心收益", "回放、合规事前审计、按阶段归集成本、可证明并行安全", "用策略替代穷举，应对未知状态与动态步骤次数"],
+                ["延迟与成本", "毫秒级确定性步骤，无额外模型调用", "每轮一次模型调用（约 1 秒+ 延迟溢价）"],
+                ["运维可归因性", "“节点 7 失败”是可直接处置的告警", "“Agent 在第 23 轮放弃了”是一个研究课题"]
+              ]
+            }
+          },
+          {
+            "title": "34.3 生产收敛形态：确定性外壳 + 自适应内核",
+            "summary": "真实生产系统既非纯 DAG 也非纯 Loop，而是确定性外壳包住自适应内核。框外涵盖认证识别来源、解析路由与 Session、构建 Tool Registry 与解析权限、快照对话历史，以及循环结束后的确定性完成校验与终态持久化；框内只留“观察→决策→行动→重复”。",
+            "tip": "核心判据：如果你能写出一个 `if` 把它判对，就别花一次模型调用。每往框外挪一个确定性检查，就在之后每一次运行里永久少付一轮迭代。"
+          },
+          {
+            "title": "34.4 长驻 Daemon 不是长驻 Loop（连续性不变量）",
+            "summary": "跑了几周的 Daemon 不会让 Loop 对象活几周。在 Kocoro Runtime（`origin/main` `4ec6772`）中，`RunAgent` 为每个请求构造全新 `AgentLoop`，Loop 是 per-turn 对象。混为一谈会在崩溃恢复、内存增长和状态隔离上得出致命错误结论。",
+            "code": "// internal/daemon/runner.go —— 每个请求构造一次全新 Loop\nloop := agent.NewAgentLoop(deps.GW, reg, runCfg.ModelTier, deps.ShannonDir, ...)\n...\nresult, usage, runErr = loop.Run(ctx, prompt, resolvedContent, history)",
+            "points": [
+              "机制 1：Session 在 `loop.Run()` 执行之前就写盘持久化（而非仅结束后保存），确保 Daemon 中途崩溃时留下可恢复记录而非空洞；完成后再做最终保存捕获 assistant 回复，这是第 40 章可恢复 Turn 的基石",
+              "机制 2：历史以显式快照形式传入 `Run`，且必须在追加新用户消息之前截取（否则模型会同时在 prompt 和 history 里收到同一条消息两次）",
+              "关键清理：历史快照同时剥离上一轮循环注入的 guardrail 提示（如“你好像在重复”），防止二十轮前的临时纠正泄漏并永久污染后续对话",
+              "结论：连续性来自持久化 Session + 显式快照，从来不是对象生命周期"
+            ]
+          },
+          {
+            "title": "34.5 & 34.6 留住图的场景与 Kocoro 源码快照证据",
+            "summary": "以下场景应果断保留图或普通代码：控制流固定（如夜间 ETL）、合规要求事前声明执行拓扑、需要可证明并行安全（图可静态证明两条分支不碰同一资源，而循环需像第 44 章那样逐次调用做并发分类）、工作本身极便宜撑不起三个数量级模型延迟溢价、或运维要求失败精确归因到阶段。",
+            "links": [
+              {
+                "label": "【必读】runner.go L1898 / L2576 / L2732 / L3176",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/daemon/runner.go#L2732",
+                "note": "验证 RunAgent 每请求入口、执行前 Session 落盘、每请求新建 Loop 及显式 history 传入"
+              },
+              {
+                "label": "【选读】cloud_delegate.go L59（委派是 Tool Call 而非图边）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/tools/cloud_delegate.go#L59",
+                "note": "看 Loop 架构下如何把子任务委派建模为工具调用"
+              },
+              {
+                "label": "【选读】config.go L421（迭代上限默认 40）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/config/config.go#L421",
+                "note": "可配置的失控兜底上限（从 25 调高至 40 以覆盖多文件重构与批处理）"
+              }
+            ]
+          },
+          {
+            "title": "34.7 五大常见工程坑",
+            "summary": "Part 10 后续所有章节（上下文压缩、工具面、持久化、运行中操控、超时、循环检测、并发）彼此约束，而踩中以下任一基础坑都会让整个循环体系失稳。",
+            "points": [
+              "把迭代上限当控制流：默认 40 只是失控兜底，靠撞上限终止等于没有终止条件，只是伪装成终止条件的超时",
+              "把确定性校验放进循环：Schema 校验、权限解析、路径归一化不需要模型，放进循环只会按轮次白付钱",
+              "以为 Loop 对象跨轮携带状态：在 Loop 上挂缓存期望活到下一条消息每次都是空的，状态必须挂到 Session 上",
+              "让模型口头宣布完成：“我已完成任务”只是声明不是后置条件，只要存在确定性检查（文件存在、测试通过、行数正确）就应以检查退出",
+              "在循环迭代内重建外壳：Tool Registry、权限集合、工作目录应按 Turn 解析，按迭代重建不仅重复付钱，还会在同一 Turn 内引入状态漂移"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "判断一个原本用 DAG 实现的业务流程是否应该改造成 Agent Loop，最核心的现场信号是什么？",
+            "options": [
+              "A. 图里的节点总数超过了 10 个",
+              "B. 图里的大多数节点都是生产环境先给出意外后才补上去的，说明下一步动作依赖于事前无法预知的运行时观察",
+              "C. 团队想尝试最新的大模型 API"
+            ],
+            "answer_index": 1,
+            "explanation": "节点数量本身不是判据，节点“什么时候加的”才是：不断为生产意外打补丁正是控制流依赖运行时观察的典型签名。"
+          },
+          {
+            "id": "q2",
+            "question": "在 Kocoro 的长驻 Daemon 架构中，为什么 `RunAgent` 每次请求都新建一个 `AgentLoop` 而不是复用同一个长驻 Loop 对象？连续性靠什么保证？",
+            "options": [
+              "A. Loop 是 per-turn 对象以避免状态污染与内存泄漏；连续性靠执行前就落盘的 Session 以及追加新消息前截取的显式历史快照保证",
+              "B. 因为 Go 语言不支持长生命周期结构体",
+              "C. 每次请求都会彻底丢弃历史记忆，不需要连续性"
+            ],
+            "answer_index": 0,
+            "explanation": "Daemon 长驻而 Loop 按 Turn 重建，把连续性建立在持久化 Session 与显式历史快照上，才能正确处理崩溃恢复与状态隔离。"
+          },
+          {
+            "id": "q3",
+            "question": "构建传入 `loop.Run` 的历史快照时，为什么要“在新用户消息追加之前截取”并且“剥离上一轮注入的 guardrail 提示”？",
+            "options": [
+              "A. 为了减少 JSON 缩进字符",
+              "B. 防止同一条用户消息同时出现在 prompt 和 history 里被发两次，并防止上一轮的临时纠偏系统提示永久污染后续轮次",
+              "C. 因为大模型不允许接收 system 消息"
+            ],
+            "answer_index": 1,
+            "explanation": "追加前快照避免消息重复；剥离 guardrail 提示可防止二十轮前的临时纠正（如“你好像在重复”）持续误导后续对话。"
+          },
+          {
+            "id": "q4",
+            "question": "关于生产系统的“确定性外壳 + 自适应内核”模式，以下哪项做法违背了核心设计原则？",
+            "options": [
+              "A. 将认证、Tool Registry 构建和权限解析放在循环外的 Turn 入口完成",
+              "B. 在循环结束后用确定性测试/文件存在校验替代模型口头宣布完成",
+              "C. 在每一轮迭代内部重新解析权限集合并让模型决定路径归一化是否合法"
+            ],
+            "answer_index": 2,
+            "explanation": "能用 `if` 判对的事绝不花模型调用，且外壳状态应按 Turn 解析而非按迭代重建，否则既烧钱又会在同一 Turn 内产生漂移。"
+          }
+        ]
+      }
+    }
+  ]
+}

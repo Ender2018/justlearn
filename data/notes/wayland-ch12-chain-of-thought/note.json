@@ -1,0 +1,148 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch12-chain-of-thought",
+  "title": "第 12 章：Chain-of-Thought",
+  "tl_dr": "CoT 通过逐步提示把多步推导外显为可核对的中间论断；但必须清醒区分“模型私有推理、面向用户的候选理由、可验证外部证据”——解释文本不是审计轨迹，高风险任务必须审计外部证据。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC12%E7%AB%A0-Chain-of-Thought/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "CoT", "推理", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 4 · 单 Agent 模式（Ch 10 - 12）",
+  "order": 12,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "逐步提示（“Let's think step by step”）能显著减少多步跳跃性错误，但生成的步骤只是待核验的“候选理由”，绝不等同于模型真实的内部推理，也不能替代工具/测试等客观审计证据。",
+        "takeaways": [
+          "必须区分三类产物：① 模型私有推理（不可完整观测）② 面向用户的解释理由（可能不忠实）③ 可验证证据（工具输出/引用/测试/状态转换——生产审计只认第三项）",
+          "Shannon CoT 工程实现：模板引导 `→` 步骤 + `Therefore:` 结论、多层降级解析与提取、格式启发式置信度 + 低置信度（<0.7）半预算澄清",
+          "警惕 4 大坑：简单题过度分步、逻辑对但前提事实错（需配工具查证）、循环论证骗过关键词打分导致置信度虚高、编号解析遗漏 `4.` 以上步骤"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "CoT 处理与澄清流程",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Shannon ChainOfThought 执行、步骤解析、启发式置信度与半预算澄清",
+        "code": "flowchart TD\n  Q[\"多步推理问题\"] --> Tpl[\"构建 CoT 领域模板<br/>→ 标记步骤 / Therefore: 结论\"]\n  Tpl --> LLM[\"LLM 生成推导过程\"]\n  LLM --> Parse[\"多层降级解析<br/>parseReasoningSteps + extractFinalAnswer\"]\n  Parse --> Conf[\"启发式置信度打分<br/>步骤数 + 逻辑词 + 结构标记\"]\n  Conf --> Check{\"RequireExplanation 且<br/>Confidence < 0.7?\"}\n  Check -->|\"是\"| Clarify[\"半预算 (Budget/2) 请求澄清重述\"] --> Out[\"输出结构化结论 + 步骤\"]\n  Check -->|\"否\"| Out"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（12.1 - 12.12）",
+      "payload": {
+        "items": [
+          {
+            "title": "12.1 核心清醒认知：理由不是审计轨迹",
+            "summary": "数学辅导 Agent 加一句 `Please solve step by step` 后测试集准确率提升约 40%。但格式不会强迫计算正确，模型依然可能生成极具说服力的错误理由。",
+            "table": {
+              "headers": ["产物类型", "本质", "能否用于高风险生产审计？"],
+              "rows": [
+                ["模型私有推理", "内部隐状态计算，应用不应声称能完整展示", "不可观测"],
+                ["面向用户的理由（CoT 文本）", "便于人类核对的候选解释，可能不完整或不忠实", "不能单独作为审计依据"],
+                ["可验证证据", "工具结果、引用、计算脚本、单测与状态变更", "必须审计此项！"]
+              ]
+            }
+          },
+          {
+            "title": "12.4 - 12.7 Shannon Go 实现细节与源码局限提示",
+            "summary": "Shannon 在 `patterns/chain_of_thought.go` 中实现了模板构建、步骤解析、答案提取、格式置信度与半预算澄清，同时也坦诚指出了启发式解析的真实边界。",
+            "points": [
+              "答案提取防截断：结论标记只用专门词（`Therefore:`、`Final Answer:`、`因此：`、`结论：`），绝不用“结果：”这种中间步骤常出现的词以免提前截断",
+              "真实源码局限：`parseReasoningSteps` 只硬编码匹配了 `1.`、`2.`、`3.`，导致 6 步编号列表的第 4~6 步会被漏掉——生产中应改用正则 `^\\d+\\.`",
+              "格式启发式置信度（0.5 基础 + 步骤≥3 加 0.2 + 逻辑词≥3 加 0.15 + 结构标记 0.1 + 明确结论 0.05）仅衡量输出形态，不是校准后的正确概率（循环论证也会因为含 `because` 得高分）"
+            ]
+          },
+          {
+            "title": "12.8 & 12.12 CoT vs ToT vs ReAct 选型矩阵",
+            "summary": "大多数常规多步推导 CoT 已足够；需要查外部事实请结合 ReAct，需要多方案并行比较与回溯才升级到 ToT（3–10x 成本）。",
+            "table": {
+              "headers": ["模式", "结构 / 工具", "成本", "最适用场景"],
+              "rows": [
+                ["Chain-of-Thought", "线性单路径 · 纯推理不调工具", "低", "多步数学、逻辑推导、因果分析、代码排查思路"],
+                ["ReAct", "思考↔行动↔观察 · 调外部工具", "中", "需要查证最新外部信息、读日志/源码"],
+                ["Tree-of-Thoughts", "多分支树形探索 + 剪枝回溯", "高（3–10x）", "多方案博弈、复杂架构权衡（第 17 章）"]
+              ]
+            },
+            "links": [
+              {
+                "label": "【必读】patterns/chain_of_thought.go（Go 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/chain_of_thought.go",
+                "note": "看 Prompt 构建、步骤解析、答案提取与低置信度澄清"
+              },
+              {
+                "label": "CoT 原始论文 (arXiv:2201.11903)",
+                "url": "https://arxiv.org/abs/2201.11903",
+                "note": "Chain-of-Thought Prompting Elicits Reasoning in LLMs"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在高风险生产任务审计中，为什么不能把模型生成的 CoT 推理步骤文本直接当作审计证明？",
+            "options": [
+              "A. 生成的 CoT 文本只是面向用户的“候选理由”，可能不忠实于内部计算也可能包含合理化错觉，生产必须审计工具输出、测试与引用等可验证证据",
+              "B. 因为 CoT 文本无法存入数据库",
+              "C. 因为 CoT 只支持英文"
+            ],
+            "answer_index": 0,
+            "explanation": "必须严格区分“候选理由”与“客观可验证证据”，高风险场景只能信赖后者。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么仅凭“步骤数 ≥ 3 + 包含 because/therefore 等逻辑词”打出的启发式置信度会虚高？",
+            "options": [
+              "A. 循环论证（A 因为 B，B 因为 A）或基于错误事实的推导同样包含大量逻辑词，能骗过纯格式打分",
+              "B. 因为 Go 语言浮点数加法不准确",
+              "C. 因为逻辑词越多答案一定越正确"
+            ],
+            "answer_index": 0,
+            "explanation": "格式启发式只能检查输出形态，无法验证前提事实真实性与逻辑无环性。"
+          },
+          {
+            "id": "q3",
+            "question": "在提取 CoT 最终答案时，为什么不建议把“结果：”这种通用词加入结论提取标记列表？",
+            "options": [
+              "A. “结果：”经常出现在中间推导步骤里，会导致最终答案在半路被误截断",
+              "B. 因为模型不认识汉字",
+              "C. 会导致内存溢出"
+            ],
+            "answer_index": 0,
+            "explanation": "结论标记应使用语义专一的词（如 `Therefore:`、`Final Answer:`、`因此：`、`结论：`）。"
+          },
+          {
+            "id": "q4",
+            "question": "以下哪类任务最不适合强行开启多步 CoT 模板？",
+            "options": [
+              "A. 多步数学应用题与系统因果排障",
+              "B. 简单计算（2+3）或发散型创意写作",
+              "C. 复杂逻辑推理题"
+            ],
+            "answer_index": 1,
+            "explanation": "简单问题强行分步会冗长浪费 Token，创意写作会被僵化步骤束缚。"
+          }
+        ]
+      }
+    }
+  ]
+}

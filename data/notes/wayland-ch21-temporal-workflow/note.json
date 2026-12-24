@@ -1,0 +1,171 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch21-temporal-workflow",
+  "title": "第 21 章：Temporal 工作流",
+  "tl_dr": "Temporal 通过记录事件历史并重放代码实现“代码即持久化状态机”，让长时 Agent 任务崩溃后自动断点续传；工程落地必须严守 Workflow 确定性规则、用 workflow.GetVersion 做版本门控、用 Signal/Query 实现零轮询暂停恢复，并用 WorkflowReplayer 做上线前重放回归测试。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC21%E7%AB%A0-Temporal%E5%B7%A5%E4%BD%9C%E6%B5%81",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Temporal", "持久化工作流", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 7 · 生产架构（Ch 20 - 22）",
+  "order": 21,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Temporal 把执行过程当作事件日志持久化：已完成的 15 次搜索在 OOM 崩溃重启后直接从日志读回结果，从第 16 步续跑，免去手写易错的数据库状态机。",
+        "takeaways": [
+          "铁律二分法：Workflow 负责确定性编排（禁用 `time.Now`/`rand`/`http.Get`/`os.Getenv`/原生 `go func()`，必须用 `workflow.*` API），Activity 负责一切副作用与自动重试",
+          "线上热升级防坑：给运行中的 Workflow 新增或改动步骤必须包一层 `workflow.GetVersion(ctx, \"feature_v1\", DefaultVersion, 1)`，否则旧实例重放直接报 non-determinism 错误",
+          "交互与并行模式：Signal（`pause_v1`/`resume_v1`/`cancel_v1`）+ `workflow.Await` 实现零轮询挂起；`NewSelector` + `workflow.NewTimer` 支持先完先处理与超时赛跑；非关键持久化走 Fire-and-Forget（5s 超时 + 1 次重试，不调 `.Get()`）",
+          "上线前必做重放测试：CLI 导出的 `history.json` 配合 Go SDK `worker.NewWorkflowReplayer()`（Shannon `make replay`）可在发布前提前拦截破坏确定性的改动"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Temporal 确定性重放与控制机制",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Workflow 确定性编排、Activity 副作用持久化、版本门控与信号控制闭环",
+        "code": "flowchart TD\n  WF[\"Workflow 编排层 (必须确定性)\"] --> Ver{\"workflow.GetVersion<br/>版本门控分支\"}\n  Ver -->|\"旧实例 (-1)\"| OldPath[\"保持旧事件序列<br/>安全重放\"]\n  Ver -->|\"新实例 (>=1)\"| NewPath[\"执行新功能路径\"]\n  NewPath --> Act[\"workflow.ExecuteActivity<br/>(StartToClose + Heartbeat + RetryPolicy)\"]\n  Act --> Log[\"Temporal 事件历史持久化\"]\n  Log -.->|\"崩溃重启 Replay<br/>直接读回已完成结果\"| WF\n  Sig[\"外部 Signal / Query<br/>(pause_v1 / resume_v1 / cancel_v1)\"] --> Handler[\"control/handler.go<br/>CheckPausePoint (workflow.Await)\"]\n  Handler --> WF\n  WF -.->|\"Fire-and-Forget (不调 .Get)\"| Audit[\"日志/指标/审计持久化<br/>(5s 超时, MaxAttempts=1)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（21.1 - 21.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "21.1 & 21.2 为什么用 Temporal：Workflow vs Activity 确定性铁律",
+            "summary": "传统同步循环崩溃全丢、手写数据库状态机极易写崩并发与序列化、MQ+Worker 难以汇总与追踪全局状态。Temporal 将每步决策记入事件日志，崩溃后重放并跳过已完成 Activity。前提是 Workflow 代码必须严格确定性：",
+            "table": {
+              "headers": ["破坏确定性的禁用写法", "必须替换的 Temporal 写法", "原因"],
+              "rows": [
+                ["`time.Now()`", "`workflow.Now(ctx)`", "重放时系统时间已变，须读历史时间戳"],
+                ["`rand.Int()` / `uuid.New()`", "`workflow.SideEffect(ctx, ...)`", "随机数/UUID 须记录首次值供重放复用"],
+                ["`http.Get(...)`", "`workflow.ExecuteActivity(...)`", "网络 I/O 属副作用，必须由 Activity 执行并持久化"],
+                ["`os.Getenv(...)`", "通过 Workflow 参数传入", "不同 Worker 节点或重启后环境变量可能变化"],
+                ["`go func()` / `time.After`", "`workflow.Go` / `workflow.NewTimer`", "需由 Temporal 调度器确定性管理协程与计时器"]
+              ]
+            },
+            "tip": "长时 Agent Activity 除配置 `StartToCloseTimeout`（如 120s）与指数退避 `RetryPolicy` 外，务必加 `HeartbeatTimeout` 提前感知卡死 Worker，并把 `InvalidInputError`、权限拒绝等放入 `NonRetryableErrorTypes`。"
+          },
+          {
+            "title": "21.3 版本门控（Version Gating）：平滑升级运行中的工作流",
+            "summary": "在运行中的 Workflow 的 A 与 B 之间直接插入 `ActivityNew`，会导致旧实例重放时事件序列对不上而报 non-determinism 错误。Shannon 光 `strategies/research.go` 就有十几个门控，统一采用 `功能名_v版本号` 命名（如 `memory_retrieval_v1`、`context_compress_v1`，禁用 `fix_bug_123` 这类无意义命名）。",
+            "code": "workflow.ExecuteActivity(ctx, ActivityA, ...)\n// 新工作流拿到 1；重放历史的旧工作流拿到 DefaultVersion (-1)\nif workflow.GetVersion(ctx, \"add_activity_new\", workflow.DefaultVersion, 1) >= 1 {\n    workflow.ExecuteActivity(ctx, ActivityNew, ...)\n}\nworkflow.ExecuteActivity(ctx, ActivityB, ...)"
+          },
+          {
+            "title": "21.4 信号（Signal）与查询（Query）：零轮询暂停、恢复与取消",
+            "summary": "Shannon 在 `workflows/control/handler.go` 中用三个信号通道（`pause_v1`、`resume_v1`、`cancel_v1`）与一个查询（`control_state_v1`）实现运行时交互，且 `Setup` 本身受 `pause_resume_v1` 门控保护，并暴露对应的 HTTP 控制端点（`/api/v1/tasks/{id}/pause|resume|cancel|control-state`）。",
+            "points": [
+              "级联转发：收到控制信号后，先更新状态、向 UI 事件流推送状态变更，再自动转发给所有子工作流",
+              "零轮询检查点：步骤间调用 `CheckPausePoint(ctx, name)`，暂停时用 `workflow.Await` 挂起直到恢复或取消，不会往事件历史里灌垃圾轮询记录",
+              "优雅取消状态：被取消时返回 Temporal 的 `CanceledError`，使工作流终态准确记为 `CANCELLED` 而非 `FAILED`"
+            ]
+          },
+          {
+            "title": "21.5 - 21.8 优先级队列、Fire-and-Forget、并行模式与子工作流",
+            "summary": "除四级优先级队列（critical 12/12、high 10/10、tasks 8/8、low 4/4）外，Temporal 提供了丰富的异步编排原语：",
+            "points": [
+              "Fire-and-Forget（`persistence_helpers.go`）：日志/指标/审计等非关键持久化设 `StartToCloseTimeout: 5s`、`MaximumAttempts: 1`，调用 `ExecuteActivity` 后**不调 `.Get()`**，绝不阻塞主流程",
+              "三种并行模式：① 循环启动多个 Future 后依次 `.Get()`（全部等完）；② `workflow.NewSelector` 循环 `Select`（先完成先处理/流式消费）；③ 将任务 Future 与 `workflow.NewTimer` 放进同一 Selector 赛跑，超时立刻 `cancel()`",
+              "子工作流 `ExecuteChildWorkflow`：把复杂多主题研究拆成独立子工作流，实现失败隔离、独立重试、并发执行与 Temporal UI 层级可视化"
+            ]
+          },
+          {
+            "title": "21.9 & 21.10 时间旅行调试、WorkflowReplayer 与五大工程坑",
+            "summary": "访问 Temporal Web UI（`http://localhost:8088`）可回溯完整 Event History；配合 CLI 导出与 SDK 重放测试，能在上线前拦截破坏确定性的代码变更。",
+            "code": "// 1. 导出生产历史: temporal workflow show --workflow-id \"task-123\" --output json > history.json\n// 2. 在 Go 单测中重放回归（或用 Shannon 的 make replay HISTORY=history.json）\nreplayer := worker.NewWorkflowReplayer()\nreplayer.RegisterWorkflow(TaskWorkflow)\nif err := replayer.ReplayWorkflowHistoryFromJSONFile(nil, \"history.json\"); err != nil {\n    t.Fatalf(\"replay failed (non-determinism?): %v\", err)\n}",
+            "points": [
+              "坑 1 在 Workflow 里直接调 `http.Get()` → 破坏确定性，改用 `ExecuteActivity`",
+              "坑 2 忘记版本门控 → 旧工作流重放直接报错，改动必加 `workflow.GetVersion`",
+              "坑 3 Activity 返回几 MB 大数据 → 拖慢事件历史序列化，应存对象存储只返路径引用",
+              "坑 4 无限循环导致事件历史无限膨胀 → 定期使用 `Continue-As-New` 重启新执行链",
+              "坑 5 忽略取消信号 → 造成资源泄漏，循环中须检查 `ctx.Err()`"
+            ],
+            "links": [
+              {
+                "label": "【必读】workflows/strategies/research.go（搜索 GetVersion 看真实版本门控）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/strategies/research.go",
+                "note": "看十余个版本门控如何组合条件实现平滑演进"
+              },
+              {
+                "label": "【选读】workflows/control/handler.go（暂停/恢复/取消信号处理器）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/control/handler.go",
+                "note": "看 CheckPausePoint 与 workflow.Await 零轮询实现"
+              },
+              {
+                "label": "【选读】internal/activities/agent.go（Activity 包装 LLM 调用）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/agent.go",
+                "note": "看外部副作用如何安全封装为 Temporal Activity"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Temporal Workflow 代码中直接调用 `time.Now()` 或 `http.Get()` 会导致什么问题？",
+            "options": [
+              "A. 破坏 Workflow 的确定性：当崩溃恢复重放历史事件时，产生与原历史不一致的结果或分支，触发 non-determinism 错误",
+              "B. 编译直接报错无法通过",
+              "C. 只是性能略微下降，对重放没有影响"
+            ],
+            "answer_index": 0,
+            "explanation": "Workflow 重放要求相同输入产生完全相同的决策序列；时间必须用 `workflow.Now(ctx)`，网络请求必须放进 Activity。"
+          },
+          {
+            "id": "q2",
+            "question": "线上还有大量运行中的旧版 Workflow 实例，此时要在 `ActivityA` 和 `ActivityB` 之间新增 `ActivityNew`，正确做法是什么？",
+            "options": [
+              "A. 直接插入 `ExecuteActivity(ctx, ActivityNew)` 并重启 Worker",
+              "B. 用 `workflow.GetVersion(ctx, \"add_activity_new_v1\", workflow.DefaultVersion, 1) >= 1` 包裹 `ActivityNew`，让旧实例重放走老路径、新实例走新路径",
+              "C. 手动把所有运行中的旧任务全部强杀"
+            ],
+            "answer_index": 1,
+            "explanation": "版本门控让新旧两套执行路径安全共存，避免破坏正在运行的工作流重放历史。"
+          },
+          {
+            "id": "q3",
+            "question": "为什么 Shannon 的暂停检查点 `CheckPausePoint` 使用 `workflow.Await` 阻塞，而不是写一个 `for paused { sleep(1s) }` 循环？",
+            "options": [
+              "A. 因为 Go 语言没有 sleep 函数",
+              "B. `workflow.Await` 在收到恢复/取消信号前完全挂起，不会往 Temporal 事件历史里持续写入大量轮询计时器事件",
+              "C. `workflow.Await` 会自动把任务标记为 FAILED"
+            ],
+            "answer_index": 1,
+            "explanation": "轮询计时器会迅速撑爆事件历史并浪费存储，`workflow.Await` 是事件驱动的零轮询挂起。"
+          },
+          {
+            "id": "q4",
+            "question": "如何在上线新代码之前，提前验证对 Workflow 的修改没有破坏已有生产任务的确定性重放？",
+            "options": [
+              "A. 用 `temporal workflow show --output json` 导出历史 JSON，再在 Go 单元测试中用 `worker.NewWorkflowReplayer()`（或 `make replay`）跑重放检查",
+              "B. 上线后观察用户是否投诉",
+              "C. 关闭所有 Activity 的重试策略"
+            ],
+            "answer_index": 0,
+            "explanation": "Temporal CLI 本身不含 replay 命令，需通过 SDK 的 `WorkflowReplayer` 在测试中重放真实历史文件，提前捕获 non-determinism 错误。"
+          }
+        ]
+      }
+    }
+  ]
+}

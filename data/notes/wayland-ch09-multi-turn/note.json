@@ -1,0 +1,148 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch09-multi-turn",
+  "title": "第 9 章：多轮对话设计",
+  "tl_dr": "把上下文与记忆落地到真实多轮会话：覆盖内存+Redis 两级 Session 缓存、防劫持与租户隔离、滑动窗口与预算逆序填充、PII 脱敏、幂等标题生成（注意 Go UTF-8 rune 截断）、MMR 去重与 Redis 熔断降级。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC09%E7%AB%A0-%E5%A4%9A%E8%BD%AE%E5%AF%B9%E8%AF%9D%E8%AE%BE%E8%AE%A1/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Go", "多轮对话", "生产架构"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 3 · 上下文与记忆（Ch 07 - 09）",
+  "order": 9,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "多轮对话的核心工程目标是“会话连续、数据安全、召回精准、依赖可降级”——任何一环失守（刷新丢会话、租户串数据、Redis 拖垮全站、中文截断乱码）都会在生产翻车。",
+        "takeaways": [
+          "Session 两级缓存（本地内存 1ms + Redis 5ms，30 天 TTL），创建/读取强制做 TenantID 隔离与 UserID 防劫持检测",
+          "消息历史双防线：写入时滑动窗口裁剪（默认 500 条）+ 读取时从最新消息逆序按 Token 预算填充，保证最新语境优先",
+          "生产细节拉满：存储/压缩前 7 类 PII 脱敏、幂等标题生成（失败降级 + Go `[]rune` 防中文截断乱码）、MMR 去重、Redis 包装 Circuit Breaker 宕机自动降级本地会话"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "多轮会话全链路",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "生产级多轮对话：两级缓存 + 租户防劫持 + Redis 熔断降级",
+        "code": "flowchart LR\n  Req[\"用户对话请求 (SessionID)\"] --> L1{\"本地内存缓存 (1ms)\"}\n  L1 -->|\"未命中\"| CB{\"Redis Circuit Breaker\"}\n  CB -->|\"Open 宕机\"| LocalFB[\"降级创建本地临时会话\"]\n  CB -->|\"正常 (5ms)\"| Redis[(\"Redis 持久化<br/>30d TTL / 500条上限\")]\n  Redis --> Auth{\"租户隔离 & 防劫持校验\"}\n  Auth -->|\"Tenant不匹配\"| NF[\"返回 ErrSessionNotFound\"]\n  Auth -->|\"通过\"| Budget[\"逆序按 Token 预算装填历史 + MMR 召回\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（9.1 - 9.8）",
+      "payload": {
+        "items": [
+          {
+            "title": "9.2 Session 管理：两级缓存、租户隔离与防劫持",
+            "summary": "Session ID 必须用 UUID（防分布式自增碰撞）。如果外部传入的 Session ID 已存在但属于别人，立刻记录安全告警并重新生成新 ID，绝不复用。",
+            "code": "// 防 Session 劫持（Go session/manager.go）\nif existing != nil && existing.UserID != userID {\n    m.logger.Warn(\"Attempted session hijacking\", zap.String(\"attacker\", userID))\n    return m.CreateSession(ctx, userID, \"\", nil) // 拒绝复用，发新 UUID\n}"
+          },
+          {
+            "title": "9.3 消息历史双防线：500 条滑动窗口 + 逆序 Token 预算填充",
+            "summary": "存入时按 `maxHistory=500` 裁掉过老消息（50 太短，5000 压垮 Redis）；送给 LLM 前从 `len(History)-1` 倒序累加 Token 直到填满预算再前插还原时间顺序。",
+            "points": [
+              "最新消息永远拥有最高保留优先级，不会因为早期长消息把最新追问挤掉",
+              "Session 结构体内置 `TotalTokensUsed` 与 `TotalCostUSD`，天然支持会话级成本追踪"
+            ]
+          },
+          {
+            "title": "9.4 & 9.5 PII 脱敏 & 幂等标题生成（Go UTF-8 防乱码）",
+            "summary": "压缩摘要和写入向量库前必须脱敏 7 类 PII（Email/电话/信用卡/SSN/IP/API Key/Password）；会话标题只生成一次（幂等），LLM 失败时降级截断首行查询。",
+            "code": "// Go 字符串截断必踩坑：中文占 3 字节，按字节 s[:50] 会截成乱码！\nrunes := []rune(title)\nif len(runes) > 60 {\n    title = string(runes[:57]) + \"...\"\n}",
+            "tip": "正则脱敏只是基础防线（可能误伤代码里的 `192.168.1.1` 常量），高敏金融/医疗场景应叠加 AWS Comprehend / Google DLP 等专业服务。"
+          },
+          {
+            "title": "9.6 & 9.7 MMR 语义去重与 Redis Circuit Breaker 降级",
+            "summary": "向量召回前 4 条常说同一件事（浪费 Token），先查 3 倍候选再做 MMR 重排大幅提升信息密度；Redis 客户端必须包一层熔断器，宕机时绝不让每个请求傻等 5 秒超时。",
+            "points": [
+              "Circuit Breaker 三态：Closed 正常 → 连续失败 5 次进 Open 直接返回 `ErrCircuitOpen` → 冷却 30s 进 HalfOpen 放行一次试探",
+              "降级体验：收到 `ErrCircuitOpen` 时自动降级 `createLocalSession`，用户仍可继续对话，避免 Redis 单点故障拖垮整个 AI 服务",
+              "七大常见坑清单：自增 ID 碰撞、字节截断 UTF-8 乱码、漏查租户隔离、PII 脱敏不全、召回不去重、Redis 无熔断、每轮重复调 LLM 生成标题"
+            ],
+            "links": [
+              {
+                "label": "【必读】session/manager.go（Go Session 管理源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/session/manager.go",
+                "note": "看 GetSession、CreateSessionWithID、AddMessage 实现"
+              },
+              {
+                "label": "【选读】activities/context_compress.go（redactPII 脱敏）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/context_compress.go",
+                "note": "看 7 类 PII 正则脱敏实现"
+              },
+              {
+                "label": "【选读】activities/session_title.go（幂等标题生成）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/session_title.go",
+                "note": "看幂等检查、LLM 降级截断与 rune 安全切片"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Go 语言中截断包含中文的会话标题时，为什么不能直接写 `title[:50]`？",
+            "options": [
+              "A. Go 的 string 切片按字节计算，中文 UTF-8 占 3 字节，直接切片可能从字符中间劈开产生乱码，必须先转 `[]rune`",
+              "B. Go 不允许对 string 使用切片语法",
+              "C. `title[:50]` 会自动把中文翻译成英文"
+            ],
+            "answer_index": 0,
+            "explanation": "按 `[]rune` 截断才能按真实字符数安全切割多字节 UTF-8 文本。"
+          },
+          {
+            "id": "q2",
+            "question": "当用户传入的 Session ID 在系统里已存在，但 `existing.UserID != currentUserID` 时，正确的安全处理是？",
+            "options": [
+              "A. 直接把原用户的历史对话返回给当前用户",
+              "B. 记录疑似会话劫持告警，拒绝复用该 ID 并为当前用户生成全新的 UUID Session",
+              "C. 删除原用户的账号"
+            ],
+            "answer_index": 1,
+            "explanation": "拒绝复用他人 Session ID 并签发新 UUID，可有效阻断会话固定与劫持攻击。"
+          },
+          {
+            "id": "q3",
+            "question": "从历史消息中按 Token 预算装填上下文时，为什么要从最后一条消息倒序往前累加？",
+            "options": [
+              "A. 因为最近的对话与当前追问关联最强，必须优先保留，填满预算后再保持时间正序送给 LLM",
+              "B. 因为大模型只能倒着读句子",
+              "C. 为了故意丢弃用户刚刚说的话"
+            ],
+            "answer_index": 0,
+            "explanation": "倒序装填 + 前插还原正序，既不超预算又能最大程度保证最新语境连贯。"
+          },
+          {
+            "id": "q4",
+            "question": "为什么要给存储 Session 的 Redis 客户端包一层 Circuit Breaker（熔断器）？",
+            "options": [
+              "A. 防止 Redis 故障时每个请求都傻等超时拖垮整个服务，熔断后可快速降级到本地临时会话",
+              "B. 为了让 Redis 支持运行 Python 代码",
+              "C. 熔断器可以自动修复损坏的网卡"
+            ],
+            "answer_index": 0,
+            "explanation": "熔断 + 本地降级避免了缓存层故障引发的雪崩，保证核心对话链路可用。"
+          }
+        ]
+      }
+    }
+  ]
+}

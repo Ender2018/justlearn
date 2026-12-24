@@ -1,0 +1,223 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch24-policy-governance",
+  "title": "第 24 章：策略治理（OPA）",
+  "tl_dr": "OPA 将 Agent 权限与安全规则从硬编码 if-else 解耦为声明式 Rego 策略：通过“默认拒绝 + else 链 deny 优先”、预编译与 LRU 决策缓存、FailClosed 边界以及 Canary 灰度热更新，实现无需发版的细粒度治理与完整审计。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC24%E7%AB%A0-%E7%AD%96%E7%95%A5%E6%B2%BB%E7%90%86",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "OPA", "Rego", "策略治理", "灰度发布"],
+  "reading_minutes": 13,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 8 · 企业级特性（Ch 23 - 26）",
+  "order": 24,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "OPA 让策略变更从“改代码→走 CI/CD 发版”变为“改 `.rego` → 热加载”，但只有做到默认拒绝、用 `else` 链避免规则冲突并在 enforce 时开启 `fail_closed`，防线才真正成立。",
+        "takeaways": [
+          "声明式解耦：规则集中于 `policies/` 目录，启动时递归加载并 `PrepareForEval` 预编译，按内容哈希记录 `policy_version` 供审计追溯",
+          "默认拒绝 + 真正的 Deny 优先：显式定义 `default decision` 为拒绝，且必须用单条 `decision` 规则的 `else` 链先查 `count(deny) > 0`；若 allow 与 deny 分开赋值会触发 `eval_conflict_error`",
+          "FailClosed 铁律：生产环境 enforce 必须 `fail_closed: true`；由于 Shannon 先处理求值错误再算灰度有效模式，只要存在任何 enforce 请求就必须开启 `fail_closed`",
+          "灰度与性能：Canary 按“紧急开关 → 白名单 → `enforce_percentage` 稳定哈希”平滑上线，配合内存 LRU 决策缓存（1000 条 / 5 分钟 TTL，键含环境、预算、复杂度与查询哈希）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "OPA 策略评估与灰度决策流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "PolicyInput → 决策缓存 → 预编译 Rego 求值 → FailClosed 错误处理 → Canary 有效模式应用",
+        "code": "flowchart TD\n  In[\"PolicyInput<br/>(Env, Mode, User, Agent, Budget, Query)\"] --> En{\"引擎启用且已编译?\"}\n  En -->|\"否\"| FC1{\"fail_closed?\"}\n  FC1 -->|\"true\"| Deny0[\"默认拒绝\"]\n  FC1 -->|\"false\"| Allow0[\"默认放行\"]\n  En -->|\"是\"| Cache{\"LRU 决策缓存命中?<br/>(1000条 / 5min TTL)\"}\n  Cache -->|\"命中\"| Hit[\"直接返回缓存 Decision\"]\n  Cache -->|\"未命中\"| Eval[\"执行预编译 Rego<br/>data.shannon.task.decision\"]\n  Eval -->|\"求值报错 / eval_conflict_error\"| FC2{\"fail_closed?\"}\n  FC2 -->|\"true\"| DenyErr[\"拒绝(policy evaluation error)\"]\n  FC2 -->|\"false\"| AllowErr[\"放行(高危风险!)\"]\n  Eval -->|\"成功(else 链: deny 优先)\"| Mode[\"determineEffectiveMode<br/>1.紧急开关 2.灰度开关 3.名单 4.哈希%\"]\n  Mode -->|\"dry-run\"| Dry[\"强制 Allow=true<br/>记录 DRY-RUN 差异指标\"]\n  Mode -->|\"enforce\"| Enf[\"按决策拦截或放行<br/>(支持 RequireApproval)\"]\n  Dry --> Audit[\"写缓存 + 指标 + 审计日志<br/>(query_hash + policy_version)\"]\n  Enf --> Audit"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（24.1 - 24.11）",
+      "payload": {
+        "items": [
+          {
+            "title": "24.1 - 24.3 硬编码困境、OPA 架构与 `OPAEngine` 核心设计",
+            "summary": "将 200+ 安全检查点散落在 30 个文件的 if-else 里会导致紧急修复耗时数小时且无法审计。Shannon 在请求进入 Workflow 之前引入独立 `OPAEngine` 进行集中评估。",
+            "table": {
+              "headers": ["对比维度", "硬编码 if-else", "OPA 声明式策略"],
+              "rows": [
+                ["策略变更", "改代码 → 测试 → 完整 CI/CD 部署", "修改 `.rego` → 文件监听热加载"],
+                ["规则位置", "分散在各处业务代码", "集中在 `config/opa/policies/`"],
+                ["审计追踪", "无", "每次决策记录原因与 `policy_version` 哈希"],
+                ["发布方式", "只能全量", "内置 `off` / `dry-run` / Canary 灰度"]
+              ]
+            },
+            "code": "type Engine interface {\n    Evaluate(ctx context.Context, input *PolicyInput) (*Decision, error)\n    LoadPolicies() error\n    IsEnabled() bool\n    Environment() string\n    Mode() Mode\n}\n\ntype Decision struct {\n    Allow           bool\n    Reason          string\n    RequireApproval bool              // 允许，但需人工确认\n    PolicyVersion   string            // 策略文件哈希版本\n    AuditTags       map[string]string // 记录有效模式、配置模式、灰度标志\n}",
+            "points": [
+              "`PolicyInput` 携带 `SessionID`、`UserID`、`AgentID`、`Query`、`Mode`(simple/standard/complex)、`Environment`(dev/staging/prod)、`ComplexityScore`、`TokenBudget` 等上下文",
+              "`Environment` 支持“开发环境宽松、生产环境严格”，`RequireApproval` 支持高危但合规操作的审批流"
+            ]
+          },
+          {
+            "title": "24.4 & 24.5 预编译、6 步评估流程、FailClosed 边界与决策缓存",
+            "summary": "`LoadPolicies` 启动时递归读取 `.rego` 并针对 `data.shannon.task.decision` 预编译一次，同时计算策略内容哈希供版本追踪；评估时结合内存 LRU 缓存与 FailClosed 错误策略。",
+            "code": "// 启动时预编译，避免每次请求重复解析 Rego\nregoOptions := []func(*rego.Rego){rego.Query(\"data.shannon.task.decision\")}\nfor moduleName, content := range policies {\n    regoOptions = append(regoOptions, rego.Module(moduleName, content))\n}\ncompiled, err := rego.New(regoOptions...).PrepareForEval(context.Background())\n\n// 内存 LRU 决策缓存键（1000 条，TTL 5 分钟）\nfunc (c *decisionCache) makeKey(input *PolicyInput) string {\n    h := fnv.New64a()\n    h.Write([]byte(strings.ToLower(input.Query)))\n    qh := h.Sum64()\n    comp := fmt.Sprintf(\"%.2f\", input.ComplexityScore)\n    return fmt.Sprintf(\"%s|%s|%s|%s|%d|%s|%x\",\n        input.Environment, input.Mode, input.UserID,\n        input.AgentID, input.TokenBudget, comp, qh)\n}",
+            "table": {
+              "headers": ["错误策略", "OPA 报错/未编译时行为", "适用场景"],
+              "rows": [
+                ["`FailClosed`", "拒绝请求", "生产环境 enforce 与安全敏感系统（必选）"],
+                ["`FailOpen`", "放行请求（需配合告警）", "仅限 dry-run 模式或低风险路径"]
+              ]
+            },
+            "points": [
+              "评估 6 步：① 检查启用/已编译状态 → ② 查 LRU 缓存 → ③ 执行预编译查询（出错按 `fail_closed` 处理）→ ④ 解析 `Decision`（空结果按拒绝处理）→ ⑤ 计算并应用灰度有效模式 → ⑥ 记录指标并写缓存",
+              "关键架构细节：Shannon 第 3 步（错误处理）早于第 5 步（算有效模式），因此只要集群中存在任何 enforce 请求，就必须全局开启 `fail_closed: true`，防止灰度 enforce 请求在报错时意外放行",
+              "缓存键必须包含 `Environment`（防 dev/prod 串用）、`Query` FNV-64a 哈希（防键过长）与 `%.2f` 复杂度（防浮点微小抖动击穿缓存）"
+            ]
+          },
+          {
+            "title": "24.6 Rego 策略编写：默认拒绝与 `else` 链防冲突",
+            "summary": "安全策略核心原则是“默认拒绝 + deny 优先”。在 OPA 中 `decision` 是完整规则（complete rule），若两条规则同时匹配并赋不同值会报 `eval_conflict_error`，必须用单条规则的 `else` 链保证 deny 绝对优先。",
+            "code": "package shannon.task\n\n# 1. 默认拒绝：未知情况自动拦截\ndefault decision := {\"allow\": false, \"reason\": \"default deny - no matching rule\", \"require_approval\": false}\n\n# 2. 单条 decision 规则 + else 链：先查 deny 集合，避免 eval_conflict_error\ndecision := {\"allow\": false, \"reason\": concat(\"; \", deny), \"require_approval\": false} if {\n    count(deny) > 0\n} else := {\"allow\": true, \"reason\": \"dev environment\", \"require_approval\": false} if {\n    input.environment == \"dev\"\n    input.token_budget <= 10000\n} else := {\"allow\": true, \"reason\": \"complex task for privileged user\", \"require_approval\": input.environment == \"prod\"} if {\n    input.mode == \"complex\"\n    input.user_id in privileged_users\n    input.token_budget <= 15000\n} else := {\"allow\": true, \"reason\": \"authorized user\", \"require_approval\": false} if {\n    input.environment == \"prod\"\n    input.user_id in allowed_users\n    input.token_budget <= 5000\n    not suspicious_query\n}\n\n# 3. 新增限制统一往 deny 集合追加，不新增 decision 规则\ndeny contains sprintf(\"dangerous: %s\", [p]) if {\n    some p in dangerous_patterns\n    contains(lower(input.query), p)\n}",
+            "points": [
+              "Shannon 现存 `base.rego`（OPA v0.68 语法）的真实隐患：未用 `else` 链，当请求同时命中 allow 和 deny 时 OPA 会抛出 `eval_conflict_error`；在默认的 `fail_closed: false` 下请求竟会被放行！",
+              "数据集合分离：`allowed_users`、`privileged_users`、`blocked_users`、`dangerous_patterns`（如 `rm -rf`/`drop table`/`/etc/passwd`/`api key`）、`max_budgets`（simple 1K / standard 5K / complex 15K）",
+              "`suspicious_patterns`（如 `delete`/`bypass`/`sudo`）不直接进 `deny`，而是让生产环境 allow 分支不成立"
+            ]
+          },
+          {
+            "title": "24.7 & 24.8 执行模式、Canary 灰度发布与热更新测试",
+            "summary": "新策略直接全量 enforce 极易误杀正常业务。Shannon 通过三模式与 6 级优先级灰度路由实现安全渐进发布，并支持文件监听热更新。",
+            "table": {
+              "headers": ["模式", "策略评估", "实际阻断", "记录日志", "典型用途"],
+              "rows": [
+                ["`off`", "否", "否", "否", "维护模式"],
+                ["`dry-run`", "是", "否（强制放行并标注 DRY-RUN）", "是", "上线前观察新策略误杀率"],
+                ["`enforce`", "是", "是", "是", "正式拦截执行"]
+              ]
+            },
+            "code": "# config/shannon.yaml\npolicy:\n  enabled: true\n  path: \"/app/config/opa/policies\"\n  mode: \"enforce\"\n  environment: \"prod\"\n  fail_closed: true             # 只要有请求 enforce 就必须开启\n  emergency_kill_switch: false  # true 时全局秒退 dry-run\n  canary:\n    enabled: true\n    enforce_percentage: 10      # 按 UserID+AgentID 哈希稳定灰度 10%\n    enforce_users: [\"admin\", \"senior_engineer\"]\n    enforce_agents: [\"synthesis-agent\"]\n    dry_run_users: [\"test_user\"]\n\n# 上线前用 OPA CLI 离线验证（OPA 1.x 测旧版 base.rego 加 --v0-compatible）\nopa eval -d config/opa/policies -i test/policy_input.json 'data.shannon.task.decision'",
+            "points": [
+              "`determineEffectiveMode` 6 级优先级：① `emergency_kill_switch` 开启 → 全量 dry-run；② canary 关闭 → 用配置 `mode`；③ 命中 `dry_run_users` → dry-run；④ 命中 `enforce_users`/`enforce_agents` → enforce；⑤ `hash(user_id, agent_id) % 100 < enforce_percentage` → enforce（同组合结果稳定）；⑥ 其余 → dry-run",
+              "热更新机制：配置管理器监听 `/app/config`（不可用时退回轮询），`.rego` 变化自动重跑 `LoadPolicies`，无需重启 Orchestrator"
+            ]
+          },
+          {
+            "title": "24.9 监控指标、隐私审计日志与告警规则",
+            "summary": "灰度发布与安全合规都高度依赖可观测性：一方面用差异指标衡量新策略误杀率，另一方面用哈希化审计日志兼顾追溯与隐私保护。",
+            "table": {
+              "headers": ["Prometheus 指标", "类型", "核心标签与用途"],
+              "rows": [
+                ["`shannon_policy_evaluations_total`", "Counter", "`decision, mode, reason` — 总评估与拒绝率"],
+                ["`shannon_policy_evaluation_duration_seconds`", "Histogram", "`mode` — 评估延迟（告警 P95 > 50ms）"],
+                ["`shannon_policy_dry_run_divergence_total`", "Counter", "`divergence_type` — 灰度必盯：dry-run 下若 enforce 会被拒的请求数"],
+                ["`shannon_policy_cache_hits_total`", "Counter", "`effective_mode` — LRU 缓存命中率"],
+                ["`shannon_policy_deny_reasons_total`", "Counter", "`reason_hash, mode, truncated_reason` — 拒绝原因分布"],
+                ["`shannon_policy_version_info`", "Gauge", "`policy_path, version_hash, load_timestamp` — 当前生效策略版本"]
+              ]
+            },
+            "points": [
+              "审计日志三要素：`query_hash`（不存原文保护用户隐私）、`policy_version`（策略文件哈希便于事后复盘）、`effective_mode`（实际生效模式）",
+              "核心告警：拒绝率 5 分钟均值 > 10%（`HighPolicyDenyRate` Warning），以及评估延迟 P95 连续 5 分钟 > 50ms"
+            ]
+          },
+          {
+            "title": "24.10 & 24.11 四大常见坑、框架对比与 Shannon 源码导航",
+            "summary": "OPA 的优势在于跨栈通用（Agent 治理可复用 Kubernetes Gatekeeper 与网关的同一套 Rego 技能），但落地时务必规避默认允许、规则冲突与缓存键缺失三大高频失误。",
+            "table": {
+              "headers": ["框架", "策略机制", "热更新", "灰度发布", "审计日志"],
+              "rows": [
+                ["Shannon + OPA", "声明式 Rego", "支持", "内置 Canary", "完整"],
+                ["LangChain", "无内置", "N/A", "需自实现", "需自实现"],
+                ["LangGraph", "Callback", "需重启", "需自实现", "需自实现"],
+                ["CrewAI", "无内置", "N/A", "N/A", "N/A"],
+                ["Kubernetes", "OPA Gatekeeper", "支持", "支持", "完整"]
+              ]
+            },
+            "points": [
+              "坑 1 忘记 `default decision`：未匹配规则返回 undefined，调用方若误判为允许将直接放行",
+              "坑 2 allow/deny 分别给 `decision` 赋值：触发 `eval_conflict_error` 而非自动选 deny，必须改用 `else` 链",
+              "坑 3 缓存键遗漏字段（如漏掉 `Environment` 或 `TokenBudget`）：导致返回错误缓存决策",
+              "坑 4 忽略 `PrepareForEval` 编译错误：策略语法出错时无可用编译结果，enforce 模式下必须 FailClosed"
+            ],
+            "tip": "标准灰度上线节奏：写新策略 → `opa eval` 本地单测 → 部署为 `dry-run` 观察 `dry_run_divergence_total` 一周 → 按 10%→50%→100% 提升 `enforce_percentage`，异常时用 `emergency_kill_switch` 秒级止血。",
+            "links": [
+              {
+                "label": "【必读】config/opa/policies/base.rego（基础策略源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/config/opa/policies/base.rego",
+                "note": "对照 24.6 看 default decision、deny 集合与 dangerous_patterns"
+              },
+              {
+                "label": "【选读】internal/policy/engine.go（OPAEngine 核心实现）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/policy/engine.go",
+                "note": "看 LoadPolicies、Evaluate、决策缓存与 Canary 路由"
+              },
+              {
+                "label": "【工具】OPA Rego Playground（在线策略调试）",
+                "url": "https://play.openpolicyagent.org/",
+                "note": "粘贴 Rego 规则与模拟 PolicyInput 在线验证 else 链行为"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Rego 策略中，为什么必须使用单条 `decision` 规则的 `else` 链优先检查 `count(deny) > 0`，而不能分别写独立的 allow 和 deny `decision` 规则？",
+            "options": [
+              "A. 因为 Rego 不支持写超过一条规则",
+              "B. `decision` 是完整规则，若 allow 和 deny 同时匹配并赋不同值，OPA 会直接报 `eval_conflict_error` 而不是自动选 deny；在 `fail_closed: false` 时甚至会意外放行",
+              "C. `else` 链只是为了让代码行数更少"
+            ],
+            "answer_index": 1,
+            "explanation": "OPA 对完整规则的冲突直接报错。将所有拒绝原因收集到 `deny` 集合并在 `else` 链首分支检查，才能确保 deny 真正拥有最高优先级。"
+          },
+          {
+            "id": "q2",
+            "question": "在 Shannon 现有的 `Evaluate` 执行顺序下，为什么只要配置中有部分请求通过 Canary 进入 `enforce`，就必须把 `fail_closed` 设为 `true`？",
+            "options": [
+              "A. 因为 Shannon 先在步骤 3 按 `fail_closed` 处理求值错误，后在步骤 5 计算灰度有效模式；若 `fail_closed` 为 false，本该被 enforce 的请求在出错时会被放行",
+              "B. 因为 `fail_closed: false` 会禁用热更新",
+              "C. 因为 OPA 不支持 `fail_closed: false`"
+            ],
+            "answer_index": 0,
+            "explanation": "错误处理不区分灰度有效模式时，全局 `fail_closed: true` 是保证 enforce 路径不会因报错绕过的必要兜底。"
+          },
+          {
+            "id": "q3",
+            "question": "在 `decisionCache.makeKey` 构造决策缓存键时，为什么要包含 `Environment` 并将 `ComplexityScore` 格式化为 `%.2f`？",
+            "options": [
+              "A. 仅为了方便打印日志",
+              "B. 包含 `Environment` 防止 dev 宽松决策被 prod 复用导致越权；`%.2f` 避免浮点数微小精度差异频繁击穿缓存",
+              "C. 因为 Go 的 `fmt.Sprintf` 强制要求两个参数"
+            ],
+            "answer_index": 1,
+            "explanation": "缓存键必须覆盖所有影响决策的维度，同时对查询做哈希、对浮点数做精度截断，才能兼顾正确性与命中率。"
+          },
+          {
+            "id": "q4",
+            "question": "生产环境新策略灰度上线后突然发现大面积误杀，在 `determineEffectiveMode` 的 6 级优先级中，最快且最高优先级的止血手段是什么？",
+            "options": [
+              "A. 修改 Go 源码并重新走 CI/CD 发布",
+              "B. 将 `emergency_kill_switch` 设为 `true`，立即让所有请求强制回退到 `dry-run` 模式",
+              "C. 手动把每个受影响用户逐一加入 `dry_run_users`"
+            ],
+            "answer_index": 1,
+            "explanation": "`emergency_kill_switch` 位于 `determineEffectiveMode` 的第 1 优先级，开启后无需改代码即可瞬间将全量流量切回只记录不阻断的 dry-run。"
+          }
+        ]
+      }
+    }
+  ]
+}

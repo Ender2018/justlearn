@@ -1,0 +1,171 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch42-timeout-watchdog",
+  "title": "第 42 章：Agent 超时与 Watchdog",
+  "tl_dr": "单纯的“90 秒无响应”不是有效故障描述：必须显式建模 `TurnPhase` 明确每段等待的所有者，仅对 `awaiting_llm` 与 `force_stop` 计入整轮 LLM 空闲（Soft 90s 报可见性、Hard 540s 带类型化原因取消），并配合传输层逐块流空闲 Watchdog、嵌套临时阶段借用与跟踪器失效降级策略。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC42%E7%AB%A0-Agent%E8%B6%85%E6%97%B6%E4%B8%8EWatchdog",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Watchdog", "超时控制", "可观测性", "Go"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 42,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "超时治理的本质不是猜一个万能秒数，而是明确“每一段等待由谁拥有、用什么信号证明它在推进”，并让三只独立时钟各司其职。",
+        "takeaways": [
+          "显式建模 10 个 `TurnPhase`，仅真正等待远端模型的 `awaiting_llm` 和 `force_stop` 计入整轮 LLM 空闲，避免误杀合法长工具或人类审批等待",
+          "Soft Idle（90s，单阶段实例只报一次）管可见性，Hard Idle（540s，比 600s 传输上限留 60s 清理余量）管策略并用类型化原因 `ErrHardIdleTimeout` 取消",
+          "三只时钟相互隔离：整轮 LLM 空闲、传输层 SSE 逐数据块流空闲（90s，超隙保留部分文本而不盲目回退非流式重试）、工具专属超时，绝不互相重置",
+          "嵌套远端调用（如压缩中的摘要请求）用 `EnterTransient(PhaseAwaitingLLM)` + 幂等恢复闭包借用阶段；若阶段跟踪器出现结构违规，测试/严格模式 panic，生产环境告警并停用 Watchdog 避免凭脏状态误杀"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "阶段所有权与三时钟隔离",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "TurnPhase 阶段所有权划分与三只互不重置的超时时钟",
+        "code": "flowchart TD\n  Loop[\"Agent Loop 执行\"] --> Phase{\"当前 TurnPhase\"}\n  Phase -->|\"awaiting_llm / force_stop<br/>(含 EnterTransient 借用)\"| C1[\"时钟 1: 整轮 LLM Watchdog<br/>Soft 90s 告警 / Hard 540s 类型化取消\"]\n  Phase -->|\"SSE 流式接收中\"| C2[\"时钟 2: 传输层流空闲 Watchdog<br/>逐块重置 / 90s 超隙保留部分文本退出\"]\n  Phase -->|\"executing_tools\"| C3[\"时钟 3: 工具专属超时<br/>(不计入 LLM 空闲)\"]\n  Phase -->|\"awaiting_approval / compacting<br/>retrying / setup\"| Other[\"各自所有者管理<br/>(审批归人类 / 压缩归协调器)\"]\n  C1 -->|\"跟踪器结构违规\"| Deg[\"生产: 告警并停用 Watchdog<br/>严格/测试: panic\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（42.1 - 42.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "42.1 - 42.2 为什么单只整轮计时器必然出错与 TurnPhase 阶段模型",
+            "summary": "8 分钟的图像渲染是合法工作，8 分钟静默的半截 SSE 流则是卡死。套一只全局计时器要么误杀合法工具，要么纵容死流；任何活动都重置计时又会让空转循环永生。解法是显式暴露 `TurnPhase`，让每只计时器只监管自己拥有的阶段。",
+            "table": {
+              "headers": ["阶段（TurnPhase）", "计入 LLM 空闲？", "等待的所有者"],
+              "rows": [
+                ["init / setup / done", "否", "循环构建 / 本地初始化 / 无"],
+                ["awaiting_llm", "是", "整轮 Watchdog"],
+                ["retrying_llm / compacting / injecting_message", "否", "重试策略 / 压缩协调器 / 追问注入路径"],
+                ["awaiting_approval", "否", "审批界面与策略（归人类所有）"],
+                ["executing_tools", "否", "工具专属超时"],
+                ["force_stop", "是", "整轮 Watchdog（最终无工具总结调用）"]
+              ]
+            }
+          },
+          {
+            "title": "42.3 - 42.4 Soft/Hard 分离与传输层流空闲时钟",
+            "summary": "Soft Idle（默认 90s）与 Hard Idle（默认 540s）分离可见性与策略：Soft 通过单调递增的阶段迁移序号保证每个阶段实例只报一次，重新进入 `awaiting_llm` 可再次报告；Hard 比 600s 传输上限提前 60s 触发，用类型化 `ErrHardIdleTimeout` 留出传播与清理窗口。同时，网关在 `CompleteStream` 内运行逐数据块流空闲时钟（默认 90s，半程 45s 告警），捕捉“已吐半句但不再来字节”的静默死流。",
+            "points": [
+              "流间隙超时的正确处置：绝不自动回退到非流式模式重打同一个可能已卡死的上游，而是把已收到的文本作为部分结果保留（若零字节则插明确占位文本），记录状态后退出",
+              "三只时钟严格隔离（整轮空闲 / 流空闲 / 工具超时）：截图工具完成不能宽恕卡住的 Provider 流，Provider token 也不能延长工具截止时间"
+            ]
+          },
+          {
+            "title": "42.5 - 42.6 嵌套调用借用阶段与“跟踪器说谎”的取舍",
+            "summary": "压缩本身是本地 CPU 阶段（不计入 LLM 空闲），但其内部调用 LLM 生成摘要的远端区间必须受 Watchdog 覆盖。用 `EnterTransient` 借用阶段比在业务代码里散落手工 pause/resume 健壮得多；而当阶段嵌套出现结构性违规时，如何处置体现了关键的生产取舍。",
+            "code": "restore := tracker.EnterTransient(PhaseAwaitingLLM)\nsummary, err := client.Complete(ctx, request)\nrestore() // 幂等恢复闭包，归还外层 compacting 阶段",
+            "table": {
+              "headers": ["运行环境", "阶段跟踪器发生结构违规时的行为", "设计理由"],
+              "rows": [
+                ["开发测试 / `SHANNON_PHASE_STRICT=1`", "直接 `panic`", "在开发期暴露嵌套错误（如忘调用 restore 或未归还时顶层 Enter），避免常态化"],
+                ["普通生产环境", "标记跟踪器失效、记录告警，并在本次运行剩余时间内停用 Watchdog", "状态不可信时强行取消可能误杀正在进行的合法、昂贵或破坏性工具操作"]
+              ]
+            }
+          },
+          {
+            "title": "42.7 - 42.9 超时是结果而非普通错误、常见陷阱与快照证据",
+            "summary": "Hard Idle 取消信号必须穿透四个边界：进行中的 Provider 调用/流、流增量触发的推测性工具工作、检查点与持久层（防误标完成）、以及调用方（携带类型化原因、阶段名与部分输出）。",
+            "points": [
+              "避坑：只返回通用 `context canceled` 会让 UI 分不清是用户取消还是 Provider 卡死，也会让持久化层误判恢复策略",
+              "避坑：把人类审批等待计入 Agent 空闲是类别错误；把压缩全部排除则会让卡死的摘要器隐形",
+              "避坑：只记阶段名不记迁移序号，重入 `awaiting_llm` 时无法再次触发 Soft 告警",
+              "有效告警示例：`No LLM activity for 90s, phase=force_stop`（指明具体所有者），而非模糊的 `Agent slow`"
+            ],
+            "links": [
+              {
+                "label": "【源码】phase.go（阶段清单 L12 / 计入空闲 L58 / 违规失效 L117 / EnterTransient L138）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/phase.go#L12",
+                "note": "TurnPhase 状态机与嵌套借用核心实现"
+              },
+              {
+                "label": "【源码】watchdog.go L19（Soft/Hard 语义与跟踪器失效处理）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/watchdog.go#L19",
+                "note": "整轮 Watchdog 主循环实现"
+              },
+              {
+                "label": "【源码】gateway.go L1144 & loop.go L3679（流间隙 Watchdog 与部分输出保留）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/client/gateway.go#L1144",
+                "note": "SSE 逐数据块计时器及流中断后的部分文本保全"
+              },
+              {
+                "label": "【源码】config.go L162（默认 90s / 540s / 90s 阈值配置）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/config/config.go#L162",
+                "note": "Kocoro 4ec6772 默认超时参数"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在公开快照的 `TurnPhase` 模型中，哪些阶段会被计入整轮 LLM 空闲时间？",
+            "options": [
+              "A. 仅 `awaiting_llm` 和 `force_stop`（以及嵌套调用通过 `EnterTransient` 临时借用 `awaiting_llm` 的区间）",
+              "B. 所有阶段，包括 `executing_tools` 和 `awaiting_approval`",
+              "C. 只有 `compacting` 阶段"
+            ],
+            "answer_index": 0,
+            "explanation": "只有真正在等待远端模型响应的阶段归整轮 LLM Watchdog 管辖，工具执行与人类审批各有独立所有者。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么 Hard Idle 的默认值（540 秒）要比外层传输上限（600 秒）少 60 秒？",
+            "options": [
+              "A. 因为 540 是更吉利的数字",
+              "B. 预留 60 秒让类型化取消信号传播到流、推测性工具与持久层，并在外层 HTTP 自己硬断开前完成清理与部分输出保存",
+              "C. 为了让用户多等一会儿"
+            ],
+            "answer_index": 1,
+            "explanation": "留出清理窗口可以确保取消原因被类型化记录、部分输出被保全，而不是被外层传输粗暴掐断。"
+          },
+          {
+            "id": "q3",
+            "question": "当 SSE 流发出半句话后卡住触发了传输层流间隙 Watchdog，循环应该如何处理？",
+            "options": [
+              "A. 自动切换成非流式模式重新请求同一个上游接口",
+              "B. 丢弃所有已收到文字，只返回一个通用 `context canceled` 错误",
+              "C. 将其视为部分结果：保留已收到的文本（若为空则插明确占位文本），记录超限状态后退出"
+            ],
+            "answer_index": 2,
+            "explanation": "重打同一个卡住的上游往往只会让延迟和成本翻倍；保留部分文本并携带清晰状态退出最稳妥。"
+          },
+          {
+            "id": "q4",
+            "question": "生产环境中如果阶段跟踪器（Phase Tracker）出现结构性违规（如嵌套未正确归还），为什么选择告警并停用 Watchdog 而不是立刻取消当前运行？",
+            "options": [
+              "A. 一旦跟踪器不可信，Watchdog 无法判断循环此刻是在等卡死的模型还是在合法执行昂贵/破坏性工具，凭脏状态强行取消可能误杀正当工作",
+              "B. 因为生产环境不允许记录日志",
+              "C. 因为停用 Watchdog 会让模型推理速度翻倍"
+            ],
+            "answer_index": 0,
+            "explanation": "开发/严格模式通过 panic 尽早修 Bug；生产环境在证据不可信时拒绝自信地误杀，同时通过告警暴露覆失效。"
+          }
+        ]
+      }
+    }
+  ]
+}

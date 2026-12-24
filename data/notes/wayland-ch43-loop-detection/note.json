@@ -1,0 +1,175 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch43-loop-detection",
+  "title": "第 43 章：卡循环检测",
+  "tl_dr": "卡循环检测是按事故演进的多信号证据聚合（9 条路径先命中者胜），输出 `Continue` / `Nudge` / `ForceStop`（附无工具总结调用）；重复失败的预算比重复成功更宽，且探测器只能约束重复、挡不住第一次破坏性调用——真正的第一道防线是工具层的必填校验与 `[validation error]` 类型化错误契约。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC43%E7%AB%A0-%E5%8D%A1%E5%BE%AA%E7%8E%AF%E6%A3%80%E6%B5%8B",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Loop Detection", "防死循环", "工具契约", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 43,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "卡循环检测是第二道防线，只能约束“重复犯错”，管不了“第一次就截断文件”；真正的第一道防线是说真话的工具契约。",
+        "takeaways": [
+          "检测不是单一规则而是 9 条路径的证据聚合（顺序求值、先命中者胜），每条路径编码一种不同形状的“无进展”",
+          "三种裁决：`Continue`、`Nudge`（必须在滚动窗口内升级，否则只是装饰）、`ForceStop`（必须多花一次不带工具的模型调用做体面总结）",
+          "不对称预算设计：全错误时重复预算翻倍（因为重试失败常是正当工作，重复成功很少是），且刚从错误恢复成功时跳过重复惩罚",
+          "探测器随事故演进也可被删除（如 `Sleep` 探测器因误报多且已被 `ExactDup` + `NoProgress` + Watchdog 覆盖而被移除）；`[validation error]` 前缀可让连续 3 次同参校验错直接短路到 `ForceStop`"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "工具契约防线与九路径检测流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "第一道防线（工具必填校验）→ 第二道防线（9 条路径证据聚合与裁决升级）",
+        "code": "flowchart TD\n  Call[\"模型发起工具调用\"] --> Check{\"第一道防线:<br/>工具必填字段契约校验\"}\n  Check -->|\"缺失字段 (如 file_write 缺 content)\"| ValErr[\"返回 [validation error]<br/>拒绝执行副作用\"]\n  ValErr --> Short{\"同工具+同参<br/>连续 3 次校验错?\"}\n  Short -->|\"是\"| FS[\"ForceStop<br/>(注入提示 + 无工具总结调用)\"]\n  Check -->|\"合法执行\"| Det[\"第二道防线: 9 条路径顺序求值<br/>(EmptyThink / ConsecutiveDup / ExactDup /<br/>SameToolError / FamilyNoProgress / SearchEscalation 等)\"]\n  Det -->|\"全错误运行\"| Budget[\"预算翻倍<br/>(容忍正当重试)\"]\n  Det -->|\"命中阈值\"| Act{\"裁决升级\"}\n  Act -->|\"首次/轻度\"| Nudge[\"Nudge 注入纠偏提示<br/>(滚动窗口内计次升级)\"]\n  Act -->|\"升级/重度\"| FS\n  Act -->|\"正常或刚从错误恢复\"| Cont[\"Continue 继续迭代\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（43.1 - 43.7）",
+      "payload": {
+        "items": [
+          {
+            "title": "43.1 每次都报成功的 0 字节写入事故",
+            "summary": "2026-05-13 生产事故：Agent 调用 `file_write` 只传了 `path` 没传 `content`。Go 的 `json.Unmarshal` 无法区分字段缺失与零值 `\"\"`，`os.WriteFile` 欣然把用户文件截断成 0 字节并返回 `IsError: false`。模型看到成功但文件内容不对，反复重试直到第 4 次触发重复检测——但文件在第 1 次调用时就已被毁。",
+            "points": [
+              "残酷教训：循环检测只能约束**重复**，在凑齐两个数据点之前，第一次破坏性调用早已完成伤害",
+              "失效的信号：每次都报成功导致无进展检测与同工具报错检测均盲视，只有留有余地的重复检测最终介入"
+            ]
+          },
+          {
+            "title": "43.2 九条检测路径：每种“无进展”的精确画像",
+            "summary": "单一“重复调用”规则要么误杀正当批处理/重构，要么漏掉微妙空转。公开实现按顺序求值 9 条路径（先命中者胜），名单是从真实生产事故中长出来的。",
+            "table": {
+              "headers": ["检测路径", "捕捉的“卡住”形态", "为何不能与普通重复合并"],
+              "rows": [
+                ["`EmptyThink`", "两次连续 `think({})`", "原生交错思考后的仪式性空思考"],
+                ["`ToolModeSwitch` / `SuccessAfterError`", "事情已成功却还在做冗余视觉确认", "属于状态已达成后的多余动作"],
+                ["`ConsecutiveDuplicate`", "背靠背完全相同调用（默认阈值 3，原为 2）", "更严阈值会在正当重构中误报"],
+                ["`ExactDuplicate`", "窗口内分散复现（默认阈值 5，原为 3）", "抓“读→改→读→改→读”的交替死循环"],
+                ["`SameToolError`", "同一工具反复以同样方式失败", "与成功重复区分开，便于针对错误预算调优"],
+                ["`FamilyNoProgress` / `SearchEscalation`", "相关工具围着主题打转 / 尾部连续空捞搜索", "换 4 个 query 搜没问题，搜 4 次一条不中才是循环"],
+                ["`NoProgress`", "同一工具调用次数过多（不看参数）", "通用兜底防线"]
+              ]
+            }
+          },
+          {
+            "title": "43.3 三种裁决与“错误预算更宽”的不对称设计",
+            "summary": "探测器输出 `Continue`、`Nudge`、`ForceStop` 三种裁决。设计核心在于把“正当重试”与“无意义重复”区分开。",
+            "points": [
+              "无上界的 Nudge 只是装饰：必须在滚动窗口内升级为 `ForceStop`，才能从提示变成真正的控制",
+              "体面的停止会自我解释：`ForceStop` 注入提示后，必须执行最后一次**不带工具**的模型调用，让模型向用户总结当前进展再退出",
+              "错误预算翻倍：全错误运行时重复预算翻倍（重试网络/外部失败常是进展，同参反复成功很少是进展）",
+              "恢复豁免：若最近一次调用成功且此前有过错误，跳过重复惩罚——模型刚挣脱错误，不应在此时惩罚它"
+            ]
+          },
+          {
+            "title": "43.4 - 43.5 工具契约修复与“删除坏探测器”的纪律",
+            "summary": "把重复阈值调严只是剪短尾巴，治不了 43.1 的第一次截断且会引发误报。真正的修复在工具层；同时，探测器名单不是架构不变量，误报大于命中的探测器必须果断删除。",
+            "points": [
+              "上游契约修复：`file_write` 反序列化后立即拒绝空 `content`，并配套全注册表必填字段契约测试（在任何系统调用/子进程/GUI 前拦截缺失字段）",
+              "承重错误前缀：返回共享的 `[validation error]` 标记，让“同工具 + 同参数 + 连续 3 次校验错”直接短路到 `ForceStop`（远早于第 7 次才触发的通用全错误预算）；手搓不带前缀的 `IsError: true` 会丧失提前止损能力",
+              "删掉 `Sleep` 探测器（2026-05）：因在正当并发 `sleep` 任务上误报多，且真实轮询已被 `ExactDup` + `NoProgress` + Idle Watchdog 三者完全覆盖而移除"
+            ],
+            "tip": "一个误报多于命中的探测器比没有更糟——它会训练工程师和用户去忽略整套防卡死机制。"
+          },
+          {
+            "title": "43.6 - 43.7 常见陷阱与快照证据",
+            "summary": "调优卡循环检测的纪律是：宁可窄豁免、早修工具契约，绝不靠拍脑袋堆规则。",
+            "points": [
+              "避坑：把所有重复调用当可疑（批处理与恢复天然重复，只有无产出的重复才是循环）",
+              "避坑：豁免过粗（一刀切豁免某工具会把它从真正的卡死检测里一起摘除）",
+              "避坑：保留没人说得清对应哪次事故的“直觉型探测器”",
+              "避坑：`ForceStop` 不带无工具总结调用，留给用户一次被腰斩且零解释的运行"
+            ],
+            "links": [
+              {
+                "label": "【源码】loopdetect.go（9 路径 L39 / Sleep 移除 L55 / 阈值 L297 / 校验短路 L455 / 错误翻倍 L471）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/agent/loopdetect.go#L39",
+                "note": "Kocoro 4ec6772 卡循环探测器核心源码"
+              },
+              {
+                "label": "【源码】file_write.go L49（空 content 防线）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/tools/file_write.go#L49",
+                "note": "反序列化后立即拦截缺失字段并返回类型化校验错误"
+              },
+              {
+                "label": "【源码】required_fields_contract_test.go L15（全注册表必填字段契约测试）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/tools/required_fields_contract_test.go#L15",
+                "note": "保证所有内置工具在产生副作用前先拒绝缺失必填项"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 43.1 的 `file_write` 零字节写入事故中，为什么仅仅收紧循环检测器的重复阈值无法根治问题？",
+            "options": [
+              "A. 因为循环检测器只能在出现多次重复后触发，文件在第 1 次缺失 `content` 的调用时就已经被静默截断，根因修复必须在工具层校验必填字段并返回可读错误",
+              "B. 因为 Go 语言无法把阈值设成小于 5 的整数",
+              "C. 因为探测器不监控 `file_write` 工具"
+            ],
+            "answer_index": 0,
+            "explanation": "检测约束的是“重复”，管不了“第一次破坏性调用”；且过严的阈值会在正当重构中引发大量误报。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么公开实现在全错误运行时会把重复调用预算翻倍，即对失败比对成功更宽容？",
+            "options": [
+              "A. 因为错误日志占用内存更少",
+              "B. 因为重试一个失败的操作（如网络抖动）常常是正当推进，而带同样参数反复成功通常要么白干要么在撒谎",
+              "C. 因为模型报错时不会消耗 token"
+            ],
+            "answer_index": 1,
+            "explanation": "重复的失败常常是进展，重复的成功很少是；此外当模型刚从错误恢复成功时，也会跳过重复惩罚。"
+          },
+          {
+            "id": "q3",
+            "question": "工具校验失败时返回共享的 `[validation error]` 前缀有什么架构作用？",
+            "options": [
+              "A. 纯粹为了前端日志高亮好看",
+              "B. 让探测器识别出“同工具 + 同参数 + 连续 3 次校验错”并直接短路到 `ForceStop`，不必等到第 7 次才触发通用全错误预算",
+              "C. 让大模型自动忽略该错误"
+            ],
+            "answer_index": 1,
+            "explanation": "该错误前缀是承重契约；手搓不带前缀的普通 `IsError: true` 会退回慢路径，白白多烧 4 轮调用。"
+          },
+          {
+            "id": "q4",
+            "question": "执行 `ForceStop` 裁决时，为什么还要多花一次**不带工具**的模型调用？",
+            "options": [
+              "A. 让模型有机会再调用一次 bash 补救",
+              "B. 让模型总结目前已经走到哪里、卡在何处，给用户一次会自我解释的体面停止，而不是莫名腰斩",
+              "C. 为了触发 Prompt Cache 刷新"
+            ],
+            "answer_index": 1,
+            "explanation": "不带工具意味着模型无法再陷入工具循环，同时又能向用户输出清晰的进展与止损说明。"
+          }
+        ]
+      }
+    }
+  ]
+}

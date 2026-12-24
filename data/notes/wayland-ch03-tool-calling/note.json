@@ -1,0 +1,173 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch03-tool-calling",
+  "title": "第 3 章：工具调用基础",
+  "tl_dr": "工具让 LLM 从“只能编”变成“能查、能算、能干活”；但生产级工具系统必须配齐清晰 description、参数强转容错、任务过滤（3-5 个）、滑动窗口限流、超时与 AST 安全沙箱。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC03%E7%AB%A0-%E5%B7%A5%E5%85%B7%E8%B0%83%E7%94%A8%E5%9F%BA%E7%A1%80/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "生产架构", "Tools"],
+  "reading_minutes": 10,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 2 · 工具与扩展（Ch 03 - 06）",
+  "order": 3,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Function Calling 本质是让 LLM 输出结构化 JSON 请求帮助，由宿主程序安全执行后回传结果；生产可用的关键在于元数据护栏、参数容错、按任务裁剪工具数和防滥用限流。",
+        "takeaways": [
+          "工具三要素：元数据（含 timeout/rate_limit/dangerous/cost/sandboxed）+ 参数 Schema（description 决定准确率）+ 异步安全执行逻辑",
+          "别假设 LLM 总输出完美格式：实现 `_coerce_parameters` 做类型强转（如 \"10\"→10）与边界 clamp，异常永远包装为结构化 ToolResult",
+          "工具太多会导致 LLM 决策疲劳：按任务类别过滤到 3–5 个；低速工具限流时自动 sleep 等待（最多 30s），省掉一次 LLM 报错重试往返"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "工具调用与限流流程",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "ToolRegistry 过滤 → Function Calling → 参数容错 → 限流/超时执行闭环",
+        "code": "flowchart LR\n  Task[\"任务类型\"] --> Reg[\"ToolRegistry<br/>按类别/成本/危险度过滤 3-5 个\"]\n  Reg -->|\"JSON Schema 说明书\"| LLM[\"LLM 决策\"]\n  LLM -->|\"tool_call JSON\"| Coerce[\"参数强转容错 & Clamp\"]\n  Coerce --> RL{\"滑动窗口限流<br/>rate_limit < 60?\"}\n  RL -->|\"过快\"| Wait[\"sleep 等待间隔 (≤30s)\"] --> Exec[\"异步 + 超时 + 安全执行\"]\n  RL -->|\"放行\"| Exec\n  Exec -->|\"ToolResult (success/error)\"| LLM"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（3.1 - 3.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "3.1 & 3.2 LLM 的四大短板与 Function Calling 本质",
+            "summary": "金融客服案例：没接 API 时 LLM 把过时的 4.35% 基准利率当最新 LPR 回答导致投诉。Function Calling 让模型学会输出 JSON “请求帮助”，而不是硬着头皮编。",
+            "table": {
+              "headers": ["问题类型", "无工具 LLM 表现", "根本原因"],
+              "rows": [
+                ["实时信息", "编造或拒绝回答", "训练数据截止于过去"],
+                ["精确计算", "大数（如 13!）经常算错", "本质是概率语言模型，不是计算器"],
+                ["外部系统", "无能为力", "无法主动发 HTTP 请求或读写文件"],
+                ["私有数据", "完全不知道", "训练时未见过企业内部数据"]
+              ]
+            }
+          },
+          {
+            "title": "3.3 一个生产级工具的三部分（Shannon ToolMetadata / Parameter / Result）",
+            "summary": "超时、限流、危险标记、成本和沙箱不是“高级功能”，而是防止 Agent 一分钟 ping 几百次把服务器 IP 封掉的生产必备项。",
+            "table": {
+              "headers": ["生产元数据字段", "防什么事故", "真实案例"],
+              "rows": [
+                ["timeout_seconds (30s)", "工具卡死拖垮整个 Agent", "某网页加载 30 秒无响应"],
+                ["rate_limit", "疯狂调用烧光 API 额度或触发封禁", "调试网络 1 分钟 ping 几百次触发云厂商 DDoS 保护"],
+                ["dangerous", "高危写操作需人工确认", "删文件、发邮件"],
+                ["cost_per_use", "追踪单次工具成本做预算控制", "高频调昂贵接口导致账单暴涨"],
+                ["sandboxed", "防止恶意输入代码逃逸", "用户输入夹带 shell 命令"]
+              ]
+            },
+            "tip": "检验 description 质量的土办法：拿给不懂技术的人看，问他知不知道该填什么格式；人看不懂，LLM 大概率也填不准。"
+          },
+          {
+            "title": "3.4 & 3.5 JSON Schema 转换与参数强转容错（_coerce_parameters）",
+            "summary": "LLM 常把整数 10 输出成字符串 \"10\" 或把布尔输出成 \"yes\"。不能直接报错，要在执行前做类型强转与 min/max 自动 clamp 截断。",
+            "code": "# 类型强转容错示例（Shannon tools/base.py）\nif param.type == ToolParameterType.INTEGER:\n    if isinstance(val, float) and val.is_integer(): out[name] = int(val)\n    elif isinstance(val, str) and val.strip().isdigit(): out[name] = int(val.strip())\n# 自动 clamp 防止越界校验失败\nif param.max_value is not None and out[name] > param.max_value:\n    out[name] = param.max_value"
+          },
+          {
+            "title": "3.7 & 3.8 ToolRegistry 过滤与“不报错自动等待”限流",
+            "summary": "给 LLM 20 个工具时选择准确率明显下降，按任务类型过滤到 3–5 个效果最好；Shannon 的滑动窗口限流遇到过快调用时不直接拒掉，而是 sleep 等待（最多 30s），省去一轮 LLM 读错重试往返。",
+            "points": [
+              "ToolRegistry 单例管理实例并按 category 索引，支持按 categories、exclude_dangerous、max_cost 动态过滤",
+              "限流双阈值：`rate_limit >= 100` 直接跳过检查，`>= 60` 视为高吞吐不限间隔；仅 `< 60` 的工具按 `60 / rate_limit` 秒间隔控制（如 rate_limit=30 则同 session 两次调用至少隔 2 秒）",
+              "等待而非抛错：LLM 感知不到限流失败，省掉一轮昂贵的完整上下文重发"
+            ]
+          },
+          {
+            "title": "3.9 五大常见坑 & 3.10 框架对比 & Shannon Lab",
+            "summary": "永远不要直接 `eval()` 用户输入（改用 AST 白名单解析），永远用 `ToolResult(success, output, error)` 吞掉异常并配合 `asyncio.wait_for` 强制超时。",
+            "points": [
+              "坑 1：description 写得像 `\"The query\"` 一样模糊 → 写清使用场景、实体与格式示例",
+              "坑 2：工具抛未捕获异常导致整个 Agent 崩掉 → 捕获 Timeout/HTTPStatusError 返回结构化 ToolResult",
+              "坑 3：直接 `eval(expr)` 被注入 `__import__('os').system('rm -rf /')` → 用 `ast.parse` + 白名单操作符",
+              "坑 4：同时给 3 个功能重复的搜索工具 → 合并去重，按任务过滤到 3–5 个",
+              "坑 5：忘记设超时导致单个慢请求卡死全链路 → 强制 `timeout_seconds`"
+            ],
+            "links": [
+              {
+                "label": "【必读】tools/base.py（Tool 基类与元数据/强转/限流）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/tools/base.py",
+                "note": "看 _get_metadata、_get_parameters、_execute_impl 三个抽象方法"
+              },
+              {
+                "label": "【选读】tools/builtin/calculator.py（AST 安全计算）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/tools/builtin/calculator.py",
+                "note": "看如何用 AST 白名单替代危险 eval()"
+              },
+              {
+                "label": "【选读】tools/registry.py（注册、发现与任务过滤）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/python/llm-service/llm_service/tools/registry.py",
+                "note": "看 filter_tools_for_agent 按类别、危险度、成本过滤"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "Shannon 在工具调用过快触发限流时，为什么选择 sleep 等待（最多 30s）而不是直接返回限流错误？",
+            "options": [
+              "A. 让 LLM 看不到限流报错，省去一次“读错误 + 带完整上下文重新决策”的昂贵往返",
+              "B. 因为 Python 不支持抛出异常",
+              "C. 为了故意拖慢用户体验"
+            ],
+            "answer_index": 0,
+            "explanation": "在工具层平滑等待几秒钟的成本远低于让 LLM 再带完整上下文重跑一轮推理。"
+          },
+          {
+            "id": "q2",
+            "question": "为什么不建议把 20+ 个工具一次性全部暴露给 LLM？",
+            "options": [
+              "A. 选项过多会导致 LLM 决策疲劳、选错工具，且占用大量上下文 Token",
+              "B. JSON 数组最多只能放 5 个元素",
+              "C. 工具越多模型回复越快"
+            ],
+            "answer_index": 0,
+            "explanation": "按任务类别过滤到 3–5 个高相关工具，能显著提升选型准确率并节省 Token。"
+          },
+          {
+            "id": "q3",
+            "question": "实现计算器工具时，处理用户/LLM 传入的数学表达式最安全的做法是？",
+            "options": [
+              "A. 直接调用 Python 的 eval(expression)",
+              "B. 用 AST 解析表达式并仅允许白名单数学运算符",
+              "C. 交给 shell 执行 bash -c"
+            ],
+            "answer_index": 1,
+            "explanation": "直接 eval 或 shell 执行极易遭受代码注入攻击，必须用 AST 白名单解析。"
+          },
+          {
+            "id": "q4",
+            "question": "当 LLM 把整数参数误输出为字符串 \"10\" 或超出 max_value 时，生产级工具框架应该怎么做？",
+            "options": [
+              "A. 直接崩溃退出进程",
+              "B. 在执行前做类型强转容错（_coerce_parameters）与合法范围 clamp 截断",
+              "C. 默默丢弃该参数不告诉任何人"
+            ],
+            "answer_index": 1,
+            "explanation": "LLM 输出存在轻微格式抖动，在参数边界做容错强转能大幅降低无谓的调用失败。"
+          }
+        ]
+      }
+    }
+  ]
+}

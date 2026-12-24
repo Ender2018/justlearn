@@ -1,0 +1,150 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch11-reflection",
+  "title": "第 11 章：Reflection 模式",
+  "tl_dr": "Reflection 通过“评估打分 → 具体反馈 → 携带旧稿重生成”抬高输出质量下限；但成本翻倍（+112%），必须控阈值（0.7）、限重试（MaxRetries=2）、小模型评估并做好失败降级。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC11%E7%AB%A0-Reflection%E6%A8%A1%E5%BC%8F/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Reflection", "Go", "生产架构"],
+  "reading_minutes": 10,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 4 · 单 Agent 模式（Ch 10 - 12）",
+  "order": 11,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Reflection 不是让差模型变天才的魔法，而是用 ~2x 成本拉高输出质量下限的保险丝——只对高价值、有明确标准的产出启用，且失败时优雅降级返回初稿。",
+        "takeaways": [
+          "核心三组件：质量评估（0.0–1.0 分数）→ 具体可执行反馈 → 把“旧稿 + 反馈”一起喂回模型重写",
+          "避坑关键：`MaxRetries` 在 Shannon 中计数的是“评估轮次”（设为 2 才重生成 1 次）、阈值设 0.7 而非 0.95、评估用小模型降本",
+          "破除“评估者偏见”：用跨厂商模型评估、或叠加确定性规则（如太短/无引用/JSON 损坏强制扣分）"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Reflection 闭环与降级",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "评估 → 达标放行 / 带旧稿与反馈重生成（含优雅降级）",
+        "code": "flowchart TD\n  Init[\"初始回答 (initialResult)\"] --> Eval[\"质量评估 (小模型 / 确定性规则)\"]\n  Eval -->|\"评估异常\"| Fallback[\"优雅降级: 返回当前最好稿\"]\n  Eval --> Pass{\"Score ≥ 0.7<br/>或达 MaxRetries?\"}\n  Pass -->|\"是\"| Done[\"输出最终结果\"]\n  Pass -->|\"否\"| Ctx[\"注入 reflection_feedback + previous_response\"]\n  Ctx --> Regen[\"SynthesizeWithFeedback 重生成\"] --> Eval"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（11.1 - 11.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "11.3 & 11.4 Shannon 实现真相与 MaxRetries 语义细节",
+            "summary": "Shannon 默认内置的 `EvaluateResult` 为保持工作流确定性与 CI 可测性，是一条固定规则（去空白 <8 字节给 0.3 分，否则 0.85 分）；真实生产质量评估需替换为 LLM 评估 Prompt。",
+            "points": [
+              "细微语义：`MaxRetries` 数的是评估轮次而非重生成次数——`MaxRetries=1` 只评估不重写，`MaxRetries=2` 才会最多重生成 1 次",
+              "重生成必须同时传入 `previous_response` 和具体 `reflection_feedback`（例如指出缺少“融资历史与创始团队”），泛泛而谈“不够好”毫无作用",
+              "优雅降级：Reflection 是锦上添花，评估或重写报错时应记日志并返回初稿，绝不让整个任务报错"
+            ]
+          },
+          {
+            "title": "11.5 & 11.7 成本权衡与四类质量保证手段对比",
+            "summary": "开启 1 轮 LLM Reflection 会让总 Token 暴涨约 +112%（8k → 17k），必须按场景按需开启。",
+            "table": {
+              "headers": ["质保手段", "Token 成本", "延迟", "最适用场景"],
+              "rows": [
+                ["Reflection（反思重写）", "高（~2x+）", "高（~2x+）", "高价值研究报告、正式技术文档"],
+                ["Self-Consistency（多次投票）", "很高（3x+）", "高", "数学/逻辑等有确定答案的题"],
+                ["Human Review（人工审核）", "人力成本", "很高", "合规与高危决策"],
+                ["单次生成 / 单测验证", "最低", "最低", "实时对话、简单问答、可直接跑单测的代码"]
+              ]
+            }
+          },
+          {
+            "title": "11.6 五大常见坑 & 11.9 解决“评估者偏见”",
+            "summary": "LLM 评估自己容易过度自信（打高分）或尺度漂移，生产常用“跨模型评估 + 确定性规则兜底”。",
+            "points": [
+              "五大坑：① 阈值设 0.95 几乎每次都重写烧钱；② 用旗舰贵模型做评估；③ 反馈太模糊没给具体修改项；④ 评估失败直接抛异常炸掉主流程；⑤ 不限重试导致分数震荡死循环",
+              "缓解评估者偏见：生成用 OpenAI、评估用 Anthropic（跨厂商），或加硬规则（字数 <500 / 无引用来源 / JSON 损坏一律压低分数）"
+            ],
+            "links": [
+              {
+                "label": "【必读】patterns/reflection.go（ReflectOnResult 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/reflection.go",
+                "note": "看重试循环、置信度阈值与 reflectionContext 注入"
+              },
+              {
+                "label": "【选读】patterns/options.go（ReflectionConfig）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/options.go",
+                "note": "查看 Reflection 配置项定义"
+              },
+              {
+                "label": "Self-Refine 原始论文 (arXiv:2303.17651)",
+                "url": "https://arxiv.org/abs/2303.17651",
+                "note": "Iterative Refinement with Self-Feedback"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么代码补全/生成类任务通常不优先用纯语言 Reflection，而研究报告却很适合？",
+            "options": [
+              "A. 代码可以直接运行编译器和单元测试获得客观反馈，研究报告则需要语义级评估来补全遗漏维度",
+              "B. 因为大模型不能阅读代码",
+              "C. 因为研究报告不消耗 Token"
+            ],
+            "answer_index": 0,
+            "explanation": "有客观执行器（编译器/单测）时直接跑工具验证比语言自我打分更准更省。"
+          },
+          {
+            "id": "q2",
+            "question": "如果 Reflection 阶段的评估 API 偶发超时报错，生产系统最合理的处理是？",
+            "options": [
+              "A. 直接向用户返回 500 错误",
+              "B. 记录告警日志并优雅降级，把已经生成的初稿返回给用户",
+              "C. 死循环重试直到成功"
+            ],
+            "answer_index": 1,
+            "explanation": "Reflection 是质量增强优化而非主链路硬依赖，失败时应返回初稿保障可用性。"
+          },
+          {
+            "id": "q3",
+            "question": "在 Shannon 的 `ReflectOnResult` 中，若想最多执行 1 次带反馈重生成，`MaxRetries` 应设为多少？",
+            "options": [
+              "A. 0",
+              "B. 1",
+              "C. 2（第 1 次评估不通过后重写 1 次，第 2 次评估后直接返回）"
+            ],
+            "answer_index": 2,
+            "explanation": "MaxRetries 计数的是评估轮次，设为 1 只评估不重写，设为 2 才会重生成 1 次。"
+          },
+          {
+            "id": "q4",
+            "question": "以下哪项最能降低 Reflection 模式的 Token 成本？",
+            "options": [
+              "A. 将阈值设到 0.99 并用最贵的模型做评估",
+              "B. 只对高复杂度/高价值任务触发 + 用小模型评估 + 阈值设 0.7 + 限制最多重写 1 次",
+              "C. 重生成时不给旧稿也不给反馈"
+            ],
+            "answer_index": 1,
+            "explanation": "按复杂度门控触发、小模型评估与合理阈值/重试上限是控制成本的组合拳。"
+          }
+        ]
+      }
+    }
+  ]
+}

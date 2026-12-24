@@ -1,0 +1,160 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch07-context-engineering",
+  "title": "第 7 章：上下文工程",
+  "tl_dr": "上下文窗口就是 LLM OS 的 RAM（有限、易失、昂贵），且受 Context Rot（上下文腐蚀）制约；掌握 Write/Select/Compress/Isolate 四策略、三段式保留压缩与 Prompt Cache 是生产级 Agent 的核心功底。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC07%E7%AB%A0-%E4%B8%8A%E4%B8%8B%E6%96%87%E5%B7%A5%E7%A8%8B/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "上下文工程", "生产架构"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 3 · 上下文与记忆（Ch 07 - 09）",
+  "order": 7,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "“大多数 Agent 的失败已不是模型的失败，而是上下文的失败。”上下文工程的终极目标是：找到尽可能小的一组高信号 Token，让期望结果出现的概率最大。",
+        "takeaways": [
+          "LLM OS 类比：模型 = CPU，上下文窗口 = RAM，向量库/文件系统 = 硬盘，Tools = 外设；受 Self-Attention n² 与 Context Rot 制约，大窗口不等于无脑塞内容",
+          "LangChain 四策略：Write（外部便签/文件系统）、Select（即时检索与渐进披露）、Compress（三段式压实 + 75%→37.5% 触发）、Isolate（子 Agent 隔离 + 分层预算与背压）",
+          "Prompt Cache 是成本救星（读取省 90% 费用）：必须保持前缀稳定、Append-Only 只追加、不动态删改工具定义"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "四策略与三段式压缩",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "上下文工程四策略与 Shannon 三段式保留压缩（75% 触发 → 压至 37.5%）",
+        "code": "flowchart TD\n  Ctx[\"上下文窗口 (RAM)<br/>7 大要素争夺有限空间\"] --> W[\"1. Write 写出去<br/>todo.md / 文件系统防 Lost-in-the-Middle\"]\n  Ctx --> S[\"2. Select 检索回来<br/>Just-in-Time 按需 grep/RAG\"]\n  Ctx --> C[\"3. Compress 压实 (75%→37.5%)<br/>Primers前3条 + 小模型Summary + Recents后20条\"]\n  Ctx --> I[\"4. Isolate 隔离拆分<br/>Sub-Agent 独立窗口仅回传精华\"]\n  Ctx --> Cache[\"Prompt Cache 优化<br/>前缀稳定 + Append-Only = 省 90% 输入成本\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（7.1 - 7.7）",
+      "payload": {
+        "items": [
+          {
+            "title": "7.1 & 7.2 LLM OS 类比与 Context Engineering 七大要素",
+            "summary": "Prompt Engineering 只关心“怎么对模型说话”，Context Engineering 关心系统级“让模型在正确时刻看到什么信息与工具”。",
+            "table": {
+              "headers": ["传统计算机", "LLM OS", "核心特性 / 工程含义"],
+              "rows": [
+                ["CPU", "LLM 模型", "核心推理引擎"],
+                ["RAM", "上下文窗口", "有限、易失（会话断电清零）、昂贵"],
+                ["硬盘", "向量库 / 文件系统", "持久化存储，跨会话保留"],
+                ["外设 / 网络", "Tools / 外部 API", "连接真实世界与多模型"]
+              ]
+            },
+            "points": [
+              "争夺有限 RAM 的七大要素：System Instructions、User Prompt、Conversation History、Long-Term Memory、RAG 检索信息、Available Tools Schema、Output Format"
+            ]
+          },
+          {
+            "title": "7.3 Token 物理约束与 Context Rot（上下文腐蚀）",
+            "summary": "中文约 1.5 字符/token（英文 ~4，代码 ~3），消耗比英文更高；Chroma 研究证实上下文越长，模型回忆与利用准确率越下滑（Context Rot），大窗口不是万能药。",
+            "code": "// Shannon 快速估算 Token（误差 10-15%，免去慢速 tokenizer 调用）\nfunc EstimateTokens(messages []Message) int {\n    total := 0\n    for _, msg := range messages {\n        total += len([]rune(msg.Content))/4 + 5 // 每条消息 +5 格式开销\n    }\n    return int(float64(total) * 1.1) // +10% 安全边际\n}"
+          },
+          {
+            "title": "7.4 Write / Select / Compress / Isolate 四策略与三段式保留",
+            "summary": "Shannon 在预算达 75% 时触发压缩，用小模型（低 temperature=0.2）压到 37.5%，500 条消息压缩率可达 88%；隔离架构下配合 Session → Task → Agent 三级预算与渐进背压。",
+            "points": [
+              "Write（写出去）：用 `todo.md` / `NOTES.md` 充当外部 Scratchpad 避开 Lost-in-the-Middle；在末尾复述目标操纵注意力",
+              "Select（按需取）：Just-in-Time 上下文（核心放 System Prompt，细节靠 glob/grep/RAG 按需拉取）；System Prompt 需落在不过死也不过糊的 Goldilocks Zone",
+              "Compress（三段式压实）：保留 Primers（前 3 条原始需求）+ Summary（中间语义摘要）+ Recents（后 20 条连贯对话）；最安全的压缩是清除已提取结论的大段旧工具输出",
+              "两大反直觉原则：① 可恢复压缩（保留 URL/文件路径，不做不可逆丢弃）；② 保留错误上下文（失败尝试是宝贵学习信号，擦除会导致重复踩坑）",
+              "Isolate（子 Agent 隔离）+ 渐进背压：预算达 80%/85%/90%/95% 时分别施加 50ms/300ms/750ms/1500ms 延迟平滑降级"
+            ]
+          },
+          {
+            "title": "7.5 Prompt Cache（省 90% 成本）& 7.6 五大反模式 & Shannon Lab",
+            "summary": "Agent 输入输出比常高达 100:1，复用 KV Cache 读取仅需 0.1x 费用（降本 90%、降延迟 79%）。",
+            "points": [
+              "Prompt Cache 三铁律：① 前缀绝对稳定（绝不在 System Prompt 开头放秒级时间戳或随机 ID）；② Append-Only 只追加不改历史；③ 不动态增删工具定义（需要屏蔽工具时用 logit 掩蔽而非删 Schema）",
+              "五大反模式：只抠 Prompt 措辞不看全局信息环境、激进不可逆压缩、20+ 工具定义膨胀、破坏前缀导致 Cache 归零、盲目清除错误尝试记录"
+            ],
+            "links": [
+              {
+                "label": "【选读】activities/context_compress.go（三段式压缩源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/context_compress.go",
+                "note": "看 CompressAndStoreContext 如何触发压缩与写回"
+              },
+              {
+                "label": "【选读】budget/manager.go（三级预算与背压控制）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/budget/manager.go",
+                "note": "看 CheckBudget 的硬限制/软限制/审批模式与背压延迟"
+              },
+              {
+                "label": "Anthropic: Effective Context Engineering for AI Agents",
+                "url": "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+                "note": "上下文工程最权威的工程指南"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "什么是 Context Rot（上下文腐蚀），它说明了什么工程结论？",
+            "options": [
+              "A. 磁盘损坏导致日志文件丢失",
+              "B. 随着上下文 Token 增多，模型准确回忆和利用信息的能力递减——窗口越大不代表塞得越多越好",
+              "C. 模型训练时间超过 1 年就会自动无法启动"
+            ],
+            "answer_index": 1,
+            "explanation": "受自注意力 n² 计算与信噪比下降影响，必须主动筛选和压缩上下文，只保留高信号 Token。"
+          },
+          {
+            "id": "q2",
+            "question": "Shannon 三段式保留压缩策略中，为什么要保留最前面的 Primers（前 3 条）和最后的 Recents（后 20 条）？",
+            "options": [
+              "A. 前 3 条保留原始目标与系统设定，后 20 条维持近期指代连贯，仅压缩中间冗长历史",
+              "B. 因为数组下标只能从 3 开始切片",
+              "C. 中间的消息没有任何价值可以直接随机删"
+            ],
+            "answer_index": 0,
+            "explanation": "首尾保留 + 中间语义摘要兼顾了“不忘初心”、“指代连贯”与极高压缩率。"
+          },
+          {
+            "id": "q3",
+            "question": "为什么说“把 Agent 之前的失败尝试从上下文里全部抹掉”反而是反模式？",
+            "options": [
+              "A. 因为删除字符串会消耗更多内存",
+              "B. 错误上下文是宝贵的学习信号，抹掉后模型失去教训会反复走入同一死胡同",
+              "C. 模型只认识报错信息"
+            ],
+            "answer_index": 1,
+            "explanation": "保留失败尝试能让模型隐式更新信念，避免重复无效试错。"
+          },
+          {
+            "id": "q4",
+            "question": "以下哪种做法会直接导致 Prompt Cache 命中率归零？",
+            "options": [
+              "A. 保持 System Prompt 与工具定义稳定，新消息只追加到末尾",
+              "B. 在 System Prompt 第一行注入精确到秒的动态时间戳或每次请求随机增删工具定义",
+              "C. 在 5 分钟 TTL 内连续发起多轮对话"
+            ],
+            "answer_index": 1,
+            "explanation": "Prompt Cache 严格依赖前缀字节/Token 完全匹配，开头变动会让整段 KV Cache 失效。"
+          }
+        ]
+      }
+    }
+  ]
+}

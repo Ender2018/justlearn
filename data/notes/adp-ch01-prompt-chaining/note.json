@@ -1,0 +1,192 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch01-prompt-chaining",
+  "title": "第 1 章：提示词链（Prompt Chaining）",
+  "tl_dr": "提示词链（又称管道模式）通过“分而治之”将复杂任务拆解为顺序依赖的子提示词链条，消除单一提示词的指令忽略、上下文偏离与幻觉；配合角色分工、JSON/XML 结构化契约与上下文工程（Context Engineering），奠定多步推理与工具集成的智能体基石。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%201_%20Prompt%20Chaining",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["Agentic Design Patterns", "Prompt Chaining", "LCEL", "Context Engineering", "LangChain"],
+  "reading_minutes": 10,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 1 · 核心编排模式（Ch 01 - 07）",
+  "order": 1,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "不要把多维度任务硬塞进一个“单体提示词”：提示词链将复杂流程拆解为高内聚的顺序步骤（前一步输出作为下一步输入），并借助 JSON/XML 结构化输出与上下文工程，把不可靠的生成变成可调试、可验证的工程流水线。",
+        "takeaways": [
+          "单体提示词五大失效模式：指令忽略（Instruction Neglect）、上下文偏离（Contextual Drift）、错误传播（Error Propagation）、上下文窗口不足与高认知负荷引发的幻觉",
+          "顺序分解 + 角色专精：例如将“分析报告→提炼趋势→写邮件”拆为市场分析师 → 贸易分析师 → 专业文档撰写者三步，每步只聚焦单一约束并支持在节点间插入确定性校验与外部工具",
+          "结构化输出是链条的数据契约：步骤间用 JSON/XML 传递机器可读结果（如 `{\"trends\": [{\"trend_name\", \"supporting_data\"}]}`），消除自然语言解析歧义",
+          "上下文工程（Context Engineering）超越传统提示词优化：在 token 生成前系统构建完整信息环境（系统指令 + RAG 检索文档 + 工具实时输出 + 用户身份/历史等隐式数据），并可用 Vertex AI Prompt Optimizer 自动化调优"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "提示词链与上下文工程数据流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Prompt Chaining（管道模式）顺序分解与结构化契约传递流程",
+        "code": "flowchart LR\n  Input[\"原始输入<br/>(长报告 / 非结构化文本)\"] --> S1[\"Step 1: 市场分析师<br/>信息提取与摘要\"]\n  S1 -->|\"纯文本 / 清洗结果\"| S2[\"Step 2: 贸易分析师<br/>趋势识别与数据提炼\"]\n  S2 -->|\"JSON / XML 结构化契约\"| Gate{\"确定性校验 / 外部工具<br/>(格式校验 / 计算器 / 知识库)\"}\n  Gate -->|\"校验通过\"| S3[\"Step 3: 文档撰写者<br/>生成最终邮件 / 报告\"]\n  Gate -.->|\"字段缺失或异常\"| Retry[\"条件补全提示词<br/>(附带失败上下文)\"]\n  Retry --> Gate"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（原理 · 用例 · 实战 · 上下文工程）",
+      "payload": {
+        "items": [
+          {
+            "title": "1. 模式原理与设计动机：为什么单体提示词会失效？",
+            "summary": "提示词链（Pipeline Pattern）将原本令人却步的多维度任务拆解为顺序依赖的子问题。前一步的输出经验证后喂给下一步，使每步的认知负荷降到最低，同时允许在模型调用之间插入确定性代码逻辑（如格式校验、API 调用、条件分支）。",
+            "table": {
+              "headers": ["维度", "单一单体提示词（Monolithic Prompt）", "提示词链（Prompt Chaining / Pipeline）"],
+              "rows": [
+                ["认知负荷与可靠性", "多重约束并行导致指令忽略、上下文偏离、幻觉率飙升", "每步仅聚焦单一子任务，可分配独立角色（如市场分析师/文档写手）"],
+                ["错误控制与调试", "黑盒输出，早期推理错误在长文本中隐蔽放大", "模块化可独立调试与单测，中间结果可观测、可拦截"],
+                ["外部能力集成", "局限于模型静态训练数据，易在精确计算/检索上出错", "步骤间无缝接入计算器、OCR 归一化、数据库与外部 API"],
+                ["数据传递契约", "无中间契约，前后语义耦合松散", "强制 JSON / XML 结构化输出，消除自然语言解析歧义"]
+              ]
+            },
+            "tip": "复杂研究型 Agent 常采用“混合工作流”：先用并行化同时从多篇文献中抽取关键信息（独立子任务），再用提示词链按“整合 → 综合起草 → 审查润色”的顺序完成强依赖阶段。"
+          },
+          {
+            "title": "2. 原书七大真实业务应用场景",
+            "summary": "提示词链是构建多步推理与状态流转系统的通用底座，原书梳理了 7 类典型生产级流水线：",
+            "points": [
+              "1. 信息处理工作流：URL/文档抽正文 → 摘要清洗 → 提取命名实体（人名/日期/地点）→ 检索内部知识库 → 综合生成最终报告",
+              "2. 复杂查询回答：如“1929 年股市崩盘原因与政府政策应对”——先拆解子问题，再分别定向检索原因与政策响应，最后综合连贯作答",
+              "3. 数据提取与转换（含 OCR 表单/发票）：尝试提取字段 → 程序校验完整性与格式 → 条件分支补采缺失字段；遇到数值计算时先将“一千零五十”归一化为 `1050` 再交由外部计算器精确运算",
+              "4. 内容生成工作流：生成 5 个选题 → 人机或自动择优 → 生成详细大纲 → 携前文上下文逐节起草 → 全文连贯性、语气与语法终审",
+              "5. 有状态对话智能体：每轮先识别意图与关键实体并更新对话状态，再基于累积状态生成回复或追问缺失槽位",
+              "6. 代码生成与完善：需求理解与伪代码大纲 → 初始代码草稿 → 静态分析或 LLM 查错 → 定向重写优化 → 补充文档与单元测试",
+              "7. 多模态多步推理：从带嵌入文本与标签的图片中先提取文本 → 关联文本与标签 → 结合解释表格推导最终结论"
+            ]
+          },
+          {
+            "title": "3. LangChain LCEL 实战：两步提取与 JSON 转换管道",
+            "summary": "LangChain 通过表达式语言（LCEL）的管道符 `|` 优雅组合线性链，而 LangGraph 则进一步扩展至有状态与循环图计算。下方示例将非结构化笔记本电脑参数先提取为技术规格，再严格转换为包含 `cpu`、`memory`、`storage` 键的 JSON 对象。",
+            "code": "from langchain_openai import ChatOpenAI\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain_core.output_parsers import StrOutputParser\n\nllm = ChatOpenAI(temperature=0)\n\n# Step 1: 从非结构化文本提取技术规格\nprompt_extract = ChatPromptTemplate.from_template(\n    \"Extract the technical specifications from the following text:\\n\\n{text_input}\"\n)\n\n# Step 2: 将提取的规格转换为固定键名的 JSON\nprompt_transform = ChatPromptTemplate.from_template(\n    \"Transform the following specifications into a JSON object with 'cpu', 'memory', and 'storage' as keys:\\n\\n{specifications}\"\n)\n\n# 用 LCEL 管道符组装提取链与完整链\nextraction_chain = prompt_extract | llm | StrOutputParser()\nfull_chain = (\n    {\"specifications\": extraction_chain}\n    | prompt_transform\n    | llm\n    | StrOutputParser()\n)\n\ninput_text = \"The new laptop model features a 3.5 GHz octa-core processor, 16GB of RAM, and a 1TB NVMe SSD.\"\nfinal_result = full_chain.invoke({\"text_input\": input_text})\nprint(final_result)"
+          },
+          {
+            "title": "4. 从提示工程演进到上下文工程（Context Engineering）",
+            "summary": "原书在第 1 章特别引入了 Context Engineering：模型输出质量往往更多取决于 token 生成前提供的信息环境丰富度，而非仅靠底层模型架构或单句措辞打磨。",
+            "points": [
+              "系统提示词（System Prompt）：定义 Agent 的角色、边界与语气基线（如“你是一名技术作家，语气必须正式精确”）",
+              "显式外部数据：包括主动从知识库拉取的 RAG 检索文档（如项目技术规格、历史会议纪要）以及外部 API 返回的实时工具输出（如日历空闲状态）",
+              "隐式情境数据：用户身份、与收件人的职场关系、交互历史与当前环境状态，共同构成完整的操作图景",
+              "工程化闭环与自动化调优：构建运行时拉取/转换管道，并引入反馈循环；可使用 Google Vertex AI Prompt Optimizer 基于样本输入与评估指标跨模型自动优化系统指令与模板"
+            ]
+          },
+          {
+            "title": "5. 速览（At a Glance）、工程法则与原书参考文献",
+            "summary": "What：单体提示词面对多约束顺序任务时易产生指令遗漏与幻觉；Why：通过模块化顺序链条与结构化数据契约降低单步复杂度、便于调试和工具集成；Rule of Thumb：当任务超出单次提示词负荷、包含多个清晰阶段、需要在步骤间调用工具或维护状态时，首选提示词链。",
+            "points": [
+              "工程避坑 1：链条越长总延迟与错误传导风险越高，必须在关键节点设置 JSON Schema/Pydantic 校验或条件重试，防止垃圾输入流入下游",
+              "工程避坑 2：无依赖的子任务不要强行串行，应与第 3 章并行化模式组合使用以降低端到端延迟",
+              "选型边界：纯线性确定性流程用 LCEL 足够；一旦需要条件路由、状态机或循环反思，应升级到 LangGraph、Google ADK 或 CrewAI"
+            ],
+            "links": [
+              {
+                "label": "LangChain Documentation on LCEL",
+                "url": "https://python.langchain.com/v0.2/docs/core_modules/expression_language/",
+                "note": "LCEL 管道组合与 Runnable 原语官方文档"
+              },
+              {
+                "label": "LangGraph Documentation",
+                "url": "https://langchain-ai.github.io/langgraph/",
+                "note": "面向有状态与循环图编排的扩展框架"
+              },
+              {
+                "label": "Prompt Engineering Guide - Chaining Prompts",
+                "url": "https://www.promptingguide.ai/techniques/chaining",
+                "note": "提示词链经典技术指南"
+              },
+              {
+                "label": "OpenAI API Documentation (Prompting)",
+                "url": "https://platform.openai.com/docs/guides/gpt/prompting",
+                "note": "通用提示工程最佳实践"
+              },
+              {
+                "label": "CrewAI Documentation (Tasks and Processes)",
+                "url": "https://docs.crewai.com/",
+                "note": "多智能体任务与顺序流程编排文档"
+              },
+              {
+                "label": "Google AI for Developers (Prompt Engineering)",
+                "url": "https://cloud.google.com/discover/what-is-prompt-engineering?hl=en",
+                "note": "Google Cloud 提示工程基础指南"
+              },
+              {
+                "label": "Vertex AI Prompt Optimizer",
+                "url": "https://cloud.google.com/vertex-ai/generative-ai/docs/learn/prompts/prompt-optimizer",
+                "note": "自动化提示词与系统指令跨模型调优工具"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在提示词链中，为什么原书强烈建议在步骤之间使用 JSON 或 XML 等结构化输出，而不是直接传递自然语言？",
+            "options": [
+              "A. 结构化输出确保中间数据机器可读且无歧义，便于下游精确解析、程序校验与注入，大幅降低错误传播风险",
+              "B. 因为 LLM 无法读取自然语言作为输入",
+              "C. 因为 JSON 可以自动让模型免费调用外部 API"
+            ],
+            "answer_index": 0,
+            "explanation": "前一步输出如果模糊或格式混乱，会导致后续提示词直接失效；结构化契约是构建健壮多步流水线的关键保障。"
+          },
+          {
+            "id": "q2",
+            "question": "处理带算术汇总的 PDF 发票 OCR 场景时，原书推荐的提示词链设计顺序是什么？",
+            "options": [
+              "A. 在一个超长提示词里让 LLM 直接看图提取并心算总金额",
+              "B. 先用 LLM 提取原始文本 → 再将数字文本（如“一千零五十”）归一化为标准数值 `1050` → 最后把精确计算委托给外部计算器工具",
+              "C. 跳过文本提取，直接把 PDF 二进制喂给计算器工具"
+            ],
+            "answer_index": 1,
+            "explanation": "LLM 擅长语义理解与归一化，但精确数学计算是弱项；提示词链的核心优势之一就是能在步骤间插入确定性逻辑与外部工具。"
+          },
+          {
+            "id": "q3",
+            "question": "关于上下文工程（Context Engineering）与传统提示工程（Prompt Engineering）的关系，以下哪项描述最准确？",
+            "options": [
+              "A. 上下文工程只是给用户提问换几个同义词",
+              "B. 上下文工程将范围从优化单句措辞扩展到在 token 生成前系统构建完整信息环境，整合系统指令、RAG 检索文档、实时工具输出及用户历史/关系等隐式数据",
+              "C. 上下文工程要求必须从零重新训练大语言模型权重"
+            ],
+            "answer_index": 1,
+            "explanation": "Context Engineering 把“上下文”本身视为一等公民，通过运行时数据管道与反馈循环（如 Vertex AI Prompt Optimizer）让 Agent 具备完整情境感知。"
+          },
+          {
+            "id": "q4",
+            "question": "在一个自动化研究报告 Agent 中，需要从 10 篇检索到的文章中提取要点，然后再汇总起草并终审报告。哪种编排策略最合理？",
+            "options": [
+              "A. 全程严格串行提示词链，一篇一篇提取后再总结",
+              "B. 混合工作流：10 篇文章的独立信息提取阶段采用并行处理，后续强依赖的“整合 → 综合草稿 → 最终审查”阶段采用提示词链",
+              "C. 把 10 篇文章全部拼接进一次单体提示词直接生成最终报告"
+            ],
+            "answer_index": 1,
+            "explanation": "原书明确指出：独立的数据收集阶段适合并行化提速，而存在逻辑依赖的综合与润色阶段则应使用提示词链保证可靠性。"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,185 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch17-tree-of-thoughts",
+  "title": "第 17 章：Tree-of-Thoughts",
+  "tl_dr": "Tree-of-Thoughts（ToT）通过 Best-First Search 同时探索多条推理路径、动态剪枝低分分支并在低置信度时回溯，解决 CoT 单行道早期决策错误无法回头的问题；但成本是 CoT 的 2–5 倍，必须用 ExplorationBudget、剪枝阈值与节点级 Token 配额严格控本。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC17%E7%AB%A0-Tree-of-Thoughts",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Tree-of-Thoughts", "推理模式", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 6 · 高级推理（Ch 17 - 19）",
+  "order": 17,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "ToT 最大的价值往往不是“找到奇迹答案”，而是避免 CoT 单行道在早期决策踩坑（如支付系统盲目拆独立库导致分布式事务爆炸）后一条路走到黑。",
+        "takeaways": [
+          "适用三特征：解空间大、早期决策影响全局、可评估中间状态；先用 CoT 试，质量差走 Reflection，方向错才上 ToT",
+          "核心算法是 Best-First Search（按分数排序优先扩展）+ 剪枝（`< PruningThreshold` 直接丢弃）+ 低置信度回溯（`< 0.5` 时检查队列 Top-3 备选）",
+          "最坏节点数 = `BranchingFactor^MaxDepth`（如 3^3=27），必须靠 `ExplorationBudget`（默认 15）和 `BudgetAgentMax / ExplorationBudget` 双重控本",
+          "源码实情提醒：Shannon 默认启发式评分仅看关键词加减分与深度惩罚；配置里的 `EvaluationMethod: \"llm\"` 当前会被 `evaluateThought` 忽略，需自行改造"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "ToT Best-First 探索与回溯流程",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Shannon TreeOfThoughts 的 Best-First Search、剪枝、终止与回溯闭环",
+        "code": "flowchart TD\n  Root[\"Root 节点 (Depth=0, Score=1.0)\"] --> Queue[\"优先队列 (按 Score 降序)\"]\n  Queue --> Check{\"队列非空 且<br/>explored < ExplorationBudget?\"}\n  Check -->|\"是\"| Pop[\"取出最高分节点 current\"]\n  Pop --> Depth{\"current.Depth >= MaxDepth?\"}\n  Depth -->|\"是\"| Term[\"标记 IsTerminal = true\"] --> Check\n  Depth -->|\"否\"| Gen[\"generateBranches<br/>生成 BranchingFactor 个分支\"]\n  Gen --> Eval[\"evaluateThought 打分 (0~1)\"]\n  Eval --> Prune{\"Score < PruningThreshold?\"}\n  Prune -->|\"是 (剪枝)\"| Drop[\"直接丢弃低分分支\"]\n  Prune -->|\"否\"| IsTerm{\"isTerminalThought?<br/>(正向结论 / 负向死胡同)\"}\n  IsTerm -->|\"是\"| MarkT[\"挂载子节点并标记终止\"]\n  IsTerm -->|\"否\"| Enq[\"挂载子节点并重新入队\"] --> Check\n  Check -->|\"否 (预算耗尽或队列空)\"| Best[\"findBestPath 提取最优路径\"]\n  Best --> BT{\"BacktrackEnabled 且<br/>Confidence < 0.5?\"}\n  BT -->|\"是\"| Alt[\"检查队列 Top-3 备选路径<br/>择优替换 BestPath\"] --> Out[\"返回 TreeOfThoughtsResult\"]\n  BT -->|\"否\"| Out"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（17.1 - 17.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "17.1 & 17.2 何时用 ToT：打破 CoT 的单行道陷阱",
+            "summary": "在支付系统架构评审案例中，CoT 逐步肯定“微服务 → 独立数据库 → Kafka”，却完全忽略独立库带来的分布式事务（2PC/Saga）灾难。ToT 通过并行探索多条路径并对比评分，能及早发现早期决策缺陷，但代价是成本 2–5 倍且收敛更慢。",
+            "table": {
+              "headers": ["场景类型", "适合 ToT（需要多路径试错）", "不适合 ToT（CoT 足够）"],
+              "rows": [
+                ["推理与数学", "24 点游戏、复杂数学证明", "简单加减乘除、标准解法计算题"],
+                ["工程与架构", "系统架构权衡、多可疑点复杂 Bug 根因排查", "成熟模板 CRUD、报错明确指向单行"],
+                ["规划与决策", "需要模拟推演的多策略规划", "已有明确正确做法的执行类任务"]
+              ]
+            },
+            "tip": "经验法则：你自己解这道题时如果会在纸上画树状图列多方案比较，就用 ToT；如果心里已有答案只需执行，用 CoT 即可。"
+          },
+          {
+            "title": "17.3 & 17.4 思维树数据结构与 Best-First Search",
+            "summary": "每个 `ThoughtNode` 记录 `Thought`、`Score`、`Depth`、`ParentID`、`Children`、`TokensUsed` 与 `IsTerminal`。Shannon 在 `patterns/tree_of_thoughts.go` 中采用 Best-First Search：每轮对队列按 `Score` 降序排序取最优节点扩展，结合 `MaxDepth`、`PruningThreshold` 与 `ExplorationBudget` 防止分支爆炸。",
+            "table": {
+              "headers": ["配置参数", "小值效果", "大值效果", "建议起点"],
+              "rows": [
+                ["`MaxDepth`", "浅层快速，可能错过深层解", "深层精细，成本急剧上升", "3"],
+                ["`BranchingFactor`", "聚焦少数方向（上限被压到 4）", "发散探索更多可能", "3"],
+                ["`PruningThreshold`", "保留更多分支，探索宽", "激进剪枝，易退化为单路径 CoT", "0.3"],
+                ["`ExplorationBudget`", "省成本但覆盖不全（填 0 会回退默认 15）", "覆盖全面但 Token 消耗大", "15"]
+              ]
+            },
+            "code": "// Best-First Search 主循环核心逻辑（Shannon patterns/tree_of_thoughts.go）\nfor len(queue) > 0 && thoughtsExplored < config.ExplorationBudget {\n    sort.Slice(queue, func(i, j int) bool { return queue[i].Score > queue[j].Score })\n    current := queue[0]\n    queue = queue[1:]\n    if current.Depth >= config.MaxDepth {\n        current.IsTerminal = true\n        continue\n    }\n    branches := generateBranches(ctx, current, query, config.BranchingFactor, ...)\n    for _, branch := range branches {\n        branch.Score = evaluateThought(branch, query)\n        if branch.Score < config.PruningThreshold { continue } // 动态剪枝\n        current.Children = append(current.Children, branch)\n        if isTerminalThought(branch.Thought) {\n            branch.IsTerminal = true\n        } else {\n            queue = append(queue, branch)\n        }\n    }\n    thoughtsExplored++\n}"
+          },
+          {
+            "title": "17.5 思维评估：启发式评分 vs LLM 评估（含源码避坑）",
+            "summary": "评估不准整棵树就废了。Shannon 默认采用零成本的启发式关键词评分（基础分 0.5）：含结论词（`therefore`/`solution`/`answer`）+0.2，含逻辑词（`because`/`since`/`thus`）+0.1，含步骤词（`step`/`first`/`next`）+0.1；含模糊词（`maybe`/`perhaps`/`might`）-0.1，并叠加深度惩罚 `-Depth * 0.05`（偏好短路径）。",
+            "points": [
+              "重要源码实情：虽然配置结构体里有 `EvaluationMethod: \"llm\"`，但 Shannon 当前的 `evaluateThought` 根本不读该字段，填什么都只跑关键词打分；如需 LLM 评估必须自己改写 `evaluateThought`",
+              "启发式评分的软肋：容易被模型“套话”骗过（只写 `therefore` 却没有推进实质内容），可在评估器里增加 `containsNewInfo(node.Thought, node.Parent.Thought)`，原地踏步时 `score *= 0.5`",
+              "工程建议：大多数场景先用“启发式评分 + 人工验收”，只有确认经常选错路时再引入 LLM 评估（否则每个节点多一次 LLM 调用，成本直接翻倍）"
+            ]
+          },
+          {
+            "title": "17.6 & 17.7 双向终止条件与低置信度回溯",
+            "summary": "终止判断 `isTerminalThought` 同时覆盖正向与负向两类信号；而当主循环结束后若 `BacktrackEnabled` 开启且最优路径 `Confidence < 0.5`，系统会从剩余队列中取 Top-3 备选节点重算整条路径置信度，择优替换。",
+            "points": [
+              "正向终止关键词：`the answer is`、`therefore`、`in conclusion`、`final answer`、`solution:`",
+              "负向终止（死胡同）关键词：`impossible`、`cannot be solved`、`no solution`、`contradiction`——能快速止损，把预算留给有戏的分支",
+              "回溯机制：在队列非空且最优解置信度 `< 0.5` 时，遍历 `queue[:min(3, len(queue))]` 还原完整路径比较置信度，对冲单次评估失准"
+            ]
+          },
+          {
+            "title": "17.8 - 17.10 实战树演进、四大避坑与推理模式选型",
+            "summary": "以“分析 AI Agent 2024 发展趋势”为例（MaxDepth=3, BranchingFactor=3, PruningThreshold=0.4, Budget=12），系统并行展开技术进展（0.75 → 多模态 0.82 胜出）、产品落地（0.72 → 企业级应用 0.78）与生态发展（0.55 → 子分支 <0.4 被剪枝）。",
+            "table": {
+              "headers": ["推理模式", "适用场景", "成本", "收敛速度", "选型触发条件"],
+              "rows": [
+                ["**CoT**", "有明确解法的问题", "低", "快", "默认首选，先试一次"],
+                ["**Reflection**", "迭代改进已有答案", "中", "中", "CoT 方向对但答案质量不够"],
+                ["**ToT**", "多路径探索、需剪枝回溯", "高（2–5x）", "慢", "CoT 早期方向走错、需多方案对比"],
+                ["**Debate**", "争议性话题、多视角对抗", "高", "中", "无标准答案、需权衡多方立场"]
+              ]
+            },
+            "points": [
+              "坑 1 分支爆炸：最坏节点数 `BranchingFactor^MaxDepth`（如 4^5=1024），Shannon 只压了 `BranchingFactor <= 4` 和 `Budget=0 -> 15`，你手填 500 预算它不会帮你拦截",
+              "坑 2 过度剪枝：`PruningThreshold = 0.8` 会把几乎所有分支剪光，退化成更贵的 CoT",
+              "坑 3 评估偏差：启发式打分被套话欺骗，必须检查相对父节点是否有新信息增量",
+              "坑 4 忘记节点级 Token 预算：Shannon 用 `tokenBudgetPerThought := opts.BudgetAgentMax / config.ExplorationBudget` 将总配额均分给每个节点（如 15000 / 15 = 1000 tokens/节点）"
+            ],
+            "links": [
+              {
+                "label": "【必读】patterns/tree_of_thoughts.go（ToT 主循环与启发式评分）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/tree_of_thoughts.go",
+                "note": "定位 TreeOfThoughts 主循环的 Best-First Search 与 evaluateThought 打分逻辑"
+              },
+              {
+                "label": "【选读】patterns/options.go（Token 预算分配）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/options.go",
+                "note": "看 BudgetAgentMax 如何切分到单个思维节点"
+              },
+              {
+                "label": "【选读】patterns/chain_of_thought.go（CoT 对比实现）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/chain_of_thought.go",
+                "note": "对比 CoT 与 ToT 的复杂度差异"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "先用 CoT 跑完一个复杂任务后效果不理想，什么时候应该切换到 ToT 而不是 Reflection？",
+            "options": [
+              "A. 当 CoT 的早期推理方向本身走错了（如架构第一步选错方案），需要并行探索并对比多条替代路径时",
+              "B. 当 CoT 方向正确，只是文案润色不够流畅时",
+              "C. 当问题只有唯一标准公式解法，想让回答速度变快时"
+            ],
+            "answer_index": 0,
+            "explanation": "答案质量问题用 Reflection 迭代打磨；早期方向走错、解空间大且需要多路径权衡时才用 ToT。"
+          },
+          {
+            "id": "q2",
+            "question": "在 Shannon 的 `patterns/tree_of_thoughts.go` 中，如果把 `TreeOfThoughtsConfig.EvaluationMethod` 设为 `\"llm\"`，实际会发生什么？",
+            "options": [
+              "A. 自动调用 GPT-4 对每个节点做语义打分",
+              "B. 仍然执行默认的关键词启发式评分，因为 `evaluateThought` 当前不读取该字段",
+              "C. 工作流会立刻报错退出"
+            ],
+            "answer_index": 1,
+            "explanation": "原书 17.5 与 17.9 明确指出 Shannon 尚未内置 LLM 评估器，`evaluateThought` 会忽略 `EvaluationMethod`，需要自行扩展评估逻辑。"
+          },
+          {
+            "id": "q3",
+            "question": "若配置 `BranchingFactor = 3`、`MaxDepth = 3`，却把 `PruningThreshold` 误设为 `0.8`，最可能导致什么后果？",
+            "options": [
+              "A. 探索节点数翻倍暴涨到 1000 个",
+              "B. 绝大多数分支因低于 0.8 被剪掉，ToT 退化成只剩一条路（甚至空路）的昂贵 CoT",
+              "C. 自动触发 LLM 评估器补全分数"
+            ],
+            "answer_index": 1,
+            "explanation": "启发式评分基础分仅 0.5，0.8 的剪枝阈值过于激进，会把正常探索分支全部剪掉，建议从 0.3 起步。"
+          },
+          {
+            "id": "q4",
+            "question": "ToT 的 `isTerminalThought` 同时检测正向结论词和负向死胡同词（如 `impossible`、`contradiction`），负向终止的工程价值是什么？",
+            "options": [
+              "A. 让算法能立即放弃无望分支不再入队扩展，把有限的 `ExplorationBudget` 集中到有希望的方向",
+              "B. 一旦遇到死胡同词就立刻终止整棵树并返回失败",
+              "C. 用来增加 Token 消耗以获得更长输出"
+            ],
+            "answer_index": 0,
+            "explanation": "负向终止只标记该分支为终端节点不再继续展开，避免在死路上白白烧掉探索预算。"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,141 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch13-orchestration-basics",
+  "title": "第 13 章：编排基础",
+  "tl_dr": "多 Agent 编排解决单 Agent 串行慢、通才不专、单点故障三大硬伤；掌握 Orchestrator 四职责（分解/分发/协调/综合）、路由决策、信号量并发控制、三阶段去重综合与按复杂度分配预算。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC13%E7%AB%A0-%E7%BC%96%E6%8E%92%E5%9F%BA%E7%A1%80/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "多智能体", "Go", "生产架构"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 5 · 多 Agent 编排（Ch 13 - 16）",
+  "order": 13,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "Orchestrator 是多 Agent 乐团的指挥家（不亲自干活，负责分解、分发、协调与综合）；但多 Agent 不是银弹——简单任务协调开销反而比单 Agent 更慢，必须先由路由器分流。",
+        "takeaways": [
+          "单 Agent 三大硬伤：串行慢、通才深度浅、单点故障；多 Agent 收益只有任务够复杂时才能覆盖通信与综合开销",
+          "Shannon 路由演进：简单任务走 SimpleTask，多子任务计划统一走 DAGWorkflow（历史 Supervisor 分支已停用，Swarm 需 `force_swarm` 显式开启）",
+          "生产必备护栏：信号量控并发（默认 5，防 429 限流）、结果三步预处理（Hash 精确去重 → Jaccard>0.85 相似去重 → 过滤无信息废话）、按复杂度分 Token 预算"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "编排路由与执行流程",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Orchestrator 路由决策 → 三种执行模式 → 去重过滤综合",
+        "code": "flowchart TD\n  Req[\"用户请求\"] --> Route{\"复杂度<0.3 且单步无工具?\"}\n  Route -->|\"是\"| Simple[\"SimpleTaskWorkflow<br/>单 Agent 直出\"]\n  Route -->|\"否\"| DAG[\"DAGWorkflow\"]\n  DAG --> Mode{\"执行模式\"}\n  Mode -->|\"无依赖\"| Par[\"Parallel (Semaphore 控并发)\"]\n  Mode -->|\"链式依赖\"| Seq[\"Sequential (传递 previous_results)\"]\n  Mode -->|\"部分依赖\"| Hyb[\"Hybrid (AwaitWithTimeout 等依赖)\"]\n  Par & Seq & Hyb --> Pre[\"预处理: Hash去重 → Jaccard>0.85 → 质量过滤\"]\n  Pre --> Syn[\"LLM 综合分析 (消重复/标矛盾/给洞察)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（13.1 - 13.10）",
+      "payload": {
+        "items": [
+          {
+            "title": "13.1 - 13.3 编排器四大职责与路由决策",
+            "summary": "类比餐厅主厨：不亲自炒每道菜，而是分解（Decompose）→ 分发（Dispatch）→ 协调时序（Coordinate）→ 摆盘综合（Synthesize）。",
+            "code": "// Shannon 路由逻辑（orchestrator_router.go）\nsimpleByShape := len(decomp.Subtasks) == 0 || (len(decomp.Subtasks) == 1 && !needsTools)\nisSimple := decomp.ComplexityScore < simpleThreshold && simpleByShape\nif isSimple {\n    return SimpleTaskWorkflow(input)\n}\nreturn DAGWorkflow(input) // 现代 Shannon 统一走 DAGWorkflow；Swarm 需 force_swarm"
+          },
+          {
+            "title": "13.4 三种执行模式：Parallel / Sequential / Hybrid",
+            "summary": "Parallel 用 `workflow.NewSemaphore` 限制并发防 429 限流；Sequential 自动把前序结果（含提取的 `numeric_value`）注入下一步；Hybrid 用单次 `workflow.AwaitWithTimeout` 等待依赖唤醒（非轮询）。",
+            "table": {
+              "headers": ["执行模式", "核心机制", "适用场景"],
+              "rows": [
+                ["Parallel", "Semaphore 信号量（默认 5）+ 补位执行", "独立多公司搜索，把 75s 压到 45s"],
+                ["Sequential", "PassPreviousResults 注入前序上下文", "查股价 → 算同比涨幅的链式计算"],
+                ["Hybrid / DAG", "workflow.AwaitWithTimeout 状态驱动唤醒", "部分并行、部分依赖的混合任务"]
+              ]
+            }
+          },
+          {
+            "title": "13.5 - 13.9 结果三步预处理、按复杂度分预算与子工作流信号注册",
+            "summary": "多个 Agent 的原始输出一定存在冗余、格式不一与部分失败，必须经过预处理再综合；Token 预算按子任务复杂度按比例切分，而非机械均分。",
+            "points": [
+              "三步预处理：① Hash 精确去重；② Jaccard > 0.85 相似去重；③ 质量过滤（剔除 `failed to fetch`/`无法访问`/`未找到` 等无效输出）",
+              "监控成功率：当 `successRate < 0.7` 时记录告警或触发重试，切忌只拿成功项默默吞掉失败",
+              "子工作流信号传播：启动子工作流后调用 `controlHandler.RegisterChildWorkflow(childExec.ID)`，确保暂停/取消信号透传"
+            ],
+            "links": [
+              {
+                "label": "【必读】orchestrator_router.go（路由总控源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/orchestrator_router.go",
+                "note": "看简单任务与多子任务路由逻辑及子工作流委派"
+              },
+              {
+                "label": "【选读】execution/parallel.go（信号量并发执行）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/execution/parallel.go",
+                "note": "看 workflow.NewSemaphore 与 futuresChan 结果收集"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么简单任务（如“查今天北京天气”）不应该硬拆成 3 个 Agent 并行编排？",
+            "options": [
+              "A. 编排器分解、通信、同步与结果综合本身有显著开销，简单任务单 Agent 更快更省",
+              "B. 因为 Go 协程最多只能启动 2 个",
+              "C. 因为天气接口不支持 HTTPS"
+            ],
+            "answer_index": 0,
+            "explanation": "多 Agent 只有在并行收益和专业深度收益大于协调开销时才划算。"
+          },
+          {
+            "id": "q2",
+            "question": "在 Parallel 执行模式中，为什么要使用 `workflow.NewSemaphore` 将并发数限制在 3–5 左右？",
+            "options": [
+              "A. 防止同时发起几十个 LLM/工具请求触发 429 限流或资源耗尽，反而拖慢整体耗时",
+              "B. 限制用户同时打开的浏览器标签页数量",
+              "C. 让所有并行任务退化成串行"
+            ],
+            "answer_index": 0,
+            "explanation": "信号量限流配合“完成一个补位一个”可在不触发限流的前提下最大化吞吐。"
+          },
+          {
+            "id": "q3",
+            "question": "汇总多个 Agent 的研究结果前，Shannon 做的三步预处理顺序是？",
+            "options": [
+              "A. 随机删一半 → 拼接 → 翻译",
+              "B. Hash 精确去重 → Jaccard (>0.85) 相似去重 → 过滤失败/无信息废话",
+              "C. 直接把原始报错全文发给用户"
+            ],
+            "answer_index": 1,
+            "explanation": "去重与质量过滤能大幅减少综合阶段的噪音和 Token 浪费。"
+          },
+          {
+            "id": "q4",
+            "question": "当编排器把一个复杂任务拆成 1 个重度分析子任务和 2 个轻量搜索子任务时，怎么分配 Token 预算更合理？",
+            "options": [
+              "A. 绝对平均分成三等份",
+              "B. 按各子任务的复杂度或预估 Token 占比按比例分配，并设单 Agent 上限",
+              "C. 不设任何预算上限"
+            ],
+            "answer_index": 1,
+            "explanation": "按复杂度权重分配预算能避免重任务不够用、轻任务浪费额度。"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch08-memory-architecture",
+  "title": "第 8 章：记忆架构",
+  "tl_dr": "打通工作记忆、会话记忆、长期记忆与语义记忆四层体系；详解 PostgreSQL/Redis/Qdrant 三层存储 vs 本地文件路线、分层检索融合、2000-token 分块聚合、MMR 多样性与策略学习。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC08%E7%AB%A0-%E8%AE%B0%E5%BF%86%E6%9E%B6%E6%9E%84/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "记忆系统", "向量检索", "生产架构"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 3 · 上下文与记忆（Ch 07 - 09）",
+  "order": 8,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "记忆系统让 Agent 跨会话记住你；但向量相似度不是精确匹配——必须通过分层检索（Recent + Semantic + Summary）、去重分块、MMR 重排与 PII 脱敏在召回率与准确率间做工程平衡。",
+        "takeaways": [
+          "四类记忆对应三层存储：工作记忆（上下文）+ 会话热数据（Redis）+ ACID 事实与审计（PostgreSQL）+ 语义向量（Qdrant）；单机工具也可走本地 Markdown 文件（如 CLAUDE.md）",
+          "分层检索（FetchHierarchicalMemory）：融合 Recent（连贯）+ Semantic（相关）+ Summary（长期背景），带 `_source` 标记并严格去重限流",
+          "写入治理与提速：95% 相似度去重、2000 token + 200 overlap 分块共享 `qa_id` 聚合、批量 Embedding 提速 5x、Payload 索引 + 双级缓存 + 存储前 PII 脱敏"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "三层存储与分层检索",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Shannon 三层记忆存储与 FetchHierarchicalMemory 分层融合检索",
+        "code": "flowchart TD\n  Q[\"用户新请求\"] --> H[\"FetchHierarchicalMemory<br/>分层检索 + 去重 + 限量(≤10)\"]\n  Redis[(\"Redis 毫秒热缓存<br/>Recent 最近 5 条\")] --> H\n  Qdrant[(\"Qdrant 向量库<br/>Semantic 相关 3 条 + Summary 2 条\")] --> H\n  PG[(\"PostgreSQL (ACID)<br/>执行历史 / 审计 / 偏好\")] --> H\n  H --> MMR[\"MMR 多样性重排 (λ=0.7)\"] --> LLM[\"注入上下文推理\"]\n  LLM -.->|\"PII 脱敏 → 过滤闲聊 → 95%去重 → 分块批量写入\"| Qdrant"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（8.1 - 8.11）",
+      "payload": {
+        "items": [
+          {
+            "title": "8.1 - 8.3 四类记忆 & 服务端三层存储 vs 本地文件路线",
+            "summary": "传统 SQL `LIKE` 查不到“React 优化 ≈ 前端渲染性能”，必须靠 Embedding 语义检索。服务端企业架构与本地开发者工具在存储选型上各有取舍。",
+            "table": {
+              "headers": ["对比维度", "服务端三层（PG + Redis + Qdrant）", "本地文件（CLAUDE.md / .cursor/）"],
+              "rows": [
+                ["典型代表", "Shannon 等多租户企业级平台", "Claude Code、Cursor、Windsurf"],
+                ["核心优势", "支持多设备同步、百万级语义检索、ACID 事务", "零部署、Git 友好、人类直接可读可改、数据不出本地"],
+                ["主要局限", "需运维数据库与向量服务", "语义检索弱、多端同步弱、大文件受限"]
+              ]
+            }
+          },
+          {
+            "title": "8.4 & 8.5 Embedding 阈值与分层记忆检索（_source 标记）",
+            "summary": "默认推荐 `text-embedding-3-small`（1536 维，性价比高）或本地 `bge-large-zh`；相似度阈值从 0.7 起步（代码精确场景调高至 0.8，探索调低至 0.6）。",
+            "points": [
+              "分层检索同时拉取：Recent（最近 5 条保连贯）+ Semantic（语义相关 3 条）+ Summary（历史摘要 2 条），去重并限制总数 ≤10 防上下文爆炸",
+              "保留 `_source` 来源标记至关重要：Recent 用于响应“刚才那个”，Semantic 作为背景参考，Summary 快速建立长期语境",
+              "多 Agent 隔离：查询时强制按 `session_id + agent_id` 过滤，防止代码 Agent 提起研究 Agent 的竞品笔记"
+            ]
+          },
+          {
+            "title": "8.6 存储写入治理：去重、2000-Token 分块聚合与过滤噪音",
+            "summary": "长文本直接算一个 Embedding 会严重稀释语义。Shannon 超过 2000 tokens 就按 200 overlap 切块、批量算向量、共享 `qa_id` 存储，检索后再按 `chunk_index` 拼回完整回答。",
+            "points": [
+              "去重写入：检索相似度 > 0.95 直接跳过，避免重复提问存多份",
+              "过滤低价值内容：长度 < 50 字、包含错误消息、纯闲聊一律不入库，防止污染记忆",
+              "分块黄金参数：`MaxTokens: 2000, OverlapTokens: 200`（8000 太大稀释语义，200 太小碎片化）"
+            ]
+          },
+          {
+            "title": "8.8 - 8.10 策略学习、性能优化与隐私安全",
+            "summary": "高级记忆不仅存问答，还存成功的任务分解模式（DecompositionMemory）与失败预警模式（FailurePattern）；生产上用 MMR、批处理、Payload 索引与 PII 脱敏守住性能与合规。",
+            "points": [
+              "MMR 多样性重排：先取 `topK * 3` 候选，按 `λ*相关性 - (1-λ)*最大已有相似度`（默认 λ=0.7）去重选出高信息密度结果",
+              "三大性能加速：批量 Embedding（快 5x）、Qdrant Payload 字段建 keyword 索引（过滤提速 50–90%）、内存 LRU + Redis 双级 Embedding 缓存",
+              "隐私合规：写入前正则脱敏 Email/电话/信用卡/SSN/IP/API Key；多租户隔离不匹配时返回 `ErrSessionNotFound` 而非 `ErrUnauthorized`（防枚举探测）"
+            ],
+            "links": [
+              {
+                "label": "【必读】docs/memory-system-architecture.md",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/docs/memory-system-architecture.md",
+                "note": "看三层存储、记忆类型与分块聚合架构设计"
+              },
+              {
+                "label": "【选读】activities/semantic_memory.go（分层检索 Go 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/activities/semantic_memory.go",
+                "note": "看 FetchHierarchicalMemory 融合与去重逻辑"
+              },
+              {
+                "label": "【选读】vectordb/client.go（Qdrant 客户端）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/vectordb/client.go",
+                "note": "看 Search、Upsert 与 Payload 过滤"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "长回答（如 5000 tokens）存入向量库时，为什么要切块（2000 tokens + 200 overlap）并共享同一个 `qa_id`？",
+            "options": [
+              "A. 避免超长文本把单个向量语义稀释导致搜不到，同时检索命中局部块后可按 qa_id 聚合还原完整回答",
+              "B. 因为 Qdrant 无法存储超过 100 字节的字符串",
+              "C. 为了故意消耗 10 倍的 API 费用"
+            ],
+            "answer_index": 0,
+            "explanation": "合理分块提高语义匹配精度，共享 qa_id 与 chunk_index 保证检索时能重建上下文。"
+          },
+          {
+            "id": "q2",
+            "question": "在多租户记忆系统中，当用户 A 尝试访问用户 B 的 Session 时，为什么应该返回 `ErrSessionNotFound` 而不是 `ErrUnauthorized`？",
+            "options": [
+              "A. 因为 Go 语言没有定义 Unauthorized 错误",
+              "B. 安全最小信息原则：不向攻击者泄露该 Session ID 是否存在，防止被枚举探测",
+              "C. 为了让前端弹窗报错更隐晦"
+            ],
+            "answer_index": 1,
+            "explanation": "返回 NotFound 让攻击者无法区分“ID 不存在”和“属于他人”，阻断枚举攻击。"
+          },
+          {
+            "id": "q3",
+            "question": "向量检索中引入 MMR（Maximal Marginal Relevance）重排的核心目的是？",
+            "options": [
+              "A. 在相关性和多样性之间取得平衡，避免 Top-5 全是意思重复的句子浪费上下文",
+              "B. 替代所有数据库索引",
+              "C. 只返回相似度最低的随机结果"
+            ],
+            "answer_index": 0,
+            "explanation": "MMR 对与已选结果过于相似的候选施加惩罚，提高召回集合的信息密度。"
+          },
+          {
+            "id": "q4",
+            "question": "在写入长期记忆前，为什么必须跳过错误消息与过短闲聊，并做 PII 脱敏？",
+            "options": [
+              "A. 防止垃圾内容污染后续召回，并避免信用卡号/密钥等敏感隐私被永久存进向量库造成泄露",
+              "B. 因为向量模型不支持数字",
+              "C. 只是为了代码看起来更复杂"
+            ],
+            "answer_index": 0,
+            "explanation": "记忆库是长期持久资产，写入质量与隐私脱敏直接决定系统安全与可用性。"
+          }
+        ]
+      }
+    }
+  ]
+}

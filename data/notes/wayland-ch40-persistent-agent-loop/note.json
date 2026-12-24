@@ -1,0 +1,179 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch40-persistent-agent-loop",
+  "title": "第 40 章：持久化 Agent Loop",
+  "tl_dr": "“崩了就从断点接着跑”若缺少过期窗口就是定时炸弹：在阶段边界防抖打 Checkpoint，用持久化标记索引替代全量扫描，恢复前过三道门（开关、4 小时过期窗口、调用前落盘的尝试上限），并将恢复的 Turn 一律降级为无人值守权限且走原 RouteKey 锁。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC40%E7%AB%A0-%E6%8C%81%E4%B9%85%E5%8C%96Agent-Loop",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "Checkpointing", "持久化", "崩溃恢复", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 10 · Agent Loop 工程（Ch 34 - 45）",
+  "order": 40,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "没有过期时间的可恢复性，是一枚带持久化引信的定时炸弹；持久化恢复必须在发现廉价、三道门把关、无人值守降权与工具层幂等之间建立清晰边界。",
+        "takeaways": [
+          "在阶段边界（模型调用完成、工具批次结束、压缩摘要写完）打 Checkpoint 并做约 2 秒防抖，且 Session 必须在危险操作执行前落盘",
+          "用持久化标记索引驱动启动发现，严格维护双条件不变量：盘上 `InProgress == true ⟺ 标记存在`（涵盖完整保存与所有读-改-写补丁路径）",
+          "恢复前必须经过三道门：开关（允许仅发现不执行）、过期窗口（默认 4 小时，超期发 `interrupted_turn_abandoned` 事件而非静默丢弃）、尝试次数上限（默认 3 次且在模型调用前落盘，防止启动崩溃死循环）",
+          "“有没有人”是执行那一刻的属性而非 Session 出身的属性：恢复的 Turn 永远设 `IsUnattendedRun = true` 并走原 `RouteKey` 抢锁，且恢复不等于幂等，外部副作用必须靠工具层幂等键兜底"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "崩溃恢复三道门与权限流",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "Daemon 启动读取持久化标记索引 → 三道门校验 → 无人值守降权与原 RouteKey 锁恢复",
+        "code": "flowchart TD\n  Start[\"Daemon 启动\"] --> Index[\"读取持久化标记索引<br/>(不变量: InProgress ⟺ 标记存在)\"]\n  Index --> Gate1{\"门 1: 自动恢复开关开启?\"}\n  Gate1 -->|\"否\"| Keep[\"保留标记但不执行<br/>(供运维排障)\"]\n  Gate1 -->|\"是\"| Gate2{\"门 2: 在过期窗口内?<br/>(默认 4 小时)\"}\n  Gate2 -->|\"超期\"| Abandon[\"发 interrupted_turn_abandoned 事件<br/>放弃陈旧意图\"]\n  Gate2 -->|\"有效\"| Gate3{\"门 3: 尝试次数 < 上限?<br/>(默认 3 次)\"}\n  Gate3 -->|\"超限\"| StopLoop[\"停止重试并清理标记<br/>(防止启动崩溃死循环)\"]\n  Gate3 -->|\"允许\"| PersistTry[\"先落盘 attempts + 1<br/>(必须在模型调用之前)\"]\n  PersistTry --> Exec[\"强制 IsUnattendedRun = true<br/>走原 RouteKey 抢锁恢复执行\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（40.1 - 40.8）",
+      "payload": {
+        "items": [
+          {
+            "title": "40.1 - 40.2 迟到三个月的事故与阶段边界 Checkpoint",
+            "summary": "一个有人值守、已批准的破坏性操作因 Daemon 升级或 OOM 中断；若三个月后重启自动续跑，原本正确的分支、文件与意图早已失效，会在无人在场时酿成事故。打 Checkpoint 的时机也需避开两个极端：每轮迭代都写会拖慢热路径，只在最后写则崩了全丢。",
+            "table": {
+              "headers": ["Checkpoint 策略", "优缺点分析", "工程结论"],
+              "rows": [
+                ["每轮迭代落盘", "热路径上为瞬变状态高频序列化，I/O 成本高", "错误：过度写盘"],
+                ["仅最终落盘", "执行中途崩溃全部丢失，失去持久化意义", "错误：无法断点续跑"],
+                ["阶段边界 + ~2s 防抖", "在模型调用完成、工具批次结束、昂贵的压缩摘要写完时落盘，防抖合并密集边界", "推荐：兼顾崩溃韧性与开销"]
+              ]
+            },
+            "tip": "持久性是提前买的：Session 必须在 `loop.Run` 之前就先落盘，才能让中途崩溃留下记录而不是一个黑洞。"
+          },
+          {
+            "title": "40.3 持久化标记索引与双条件不变量",
+            "summary": "启动时扫描全部 Session 找未完成 Turn 会随历史增长越来越慢，违背“稳态启动应廉价”原则。正确做法是维护独立的持久化标记索引，每个中断的 Turn 仅存一条小记录。",
+            "points": [
+              "核心双条件不变量：盘上 `InProgress == true` **⟺** 标记存在",
+              "所有持久化路径都必须维护该不变量，包括完整 `Save` 和每一条读-改-写补丁路径",
+              "漏掉任一补丁路径都会制造“指向已完成 Turn 的孤儿标记”或“表面完成实则中断的隐形 Turn”，直接摧毁恢复系统的可信度"
+            ]
+          },
+          {
+            "title": "40.4 恢复执行前的三道门",
+            "summary": "发现中断 Turn 只是简单的一半，决定要不要执行才是设计核心。三道门分别解决运维干预、陈旧意图与崩溃死循环三类风险。",
+            "table": {
+              "headers": ["关卡", "公开快照默认值", "防御目标与关键细节"],
+              "rows": [
+                ["门 1：开关", "默认开启（布尔值）", "允许运维在故障排查时“发现并保留标记，但暂不自动续跑”"],
+                ["门 2：过期窗口", "4 小时（一个工作时段）", "防止跨天/跨月的陈旧破坏性意图在无人时触发；过期必须发射 `interrupted_turn_abandoned` 事件，绝不静默丢弃"],
+                ["门 3：尝试次数上限", "3 次", "尝试计数必须在模型调用**之前**落盘；若在调用后才加，导致崩溃的 Turn 永远记不上次数，沦为启动死循环"]
+              ]
+            }
+          },
+          {
+            "title": "40.5 恢复的 Turn 永远算无人值守（安全属性）",
+            "summary": "原 Turn 可能来自交互式桌面端（desktop/kocoro-source），当时有人审批；但在 Daemon 启动恢复那一刻并无真人在场。若按 Session 存储的出身字段推导权限，就会绕过无人值守的自动审批拒绝列表。",
+            "points": [
+              "通用安全原则：“有没有人”属于执行那一刻的现实，而不是 Session 出身的属性",
+              "强制将恢复 Turn 的 `IsUnattendedRun` 设为 `true`，无视原 Session 来源",
+              "恢复请求必须走**原来的 `RouteKey`**，与并发入站流量竞争同一把锁，严禁绕过路由锁制造“一个 Session 两个并发写者”的竞态"
+            ]
+          },
+          {
+            "title": "40.6 - 40.8 持久化的能力边界、常见坑与快照证据",
+            "summary": "持久化能恢复循环进度，但给不了工具幂等性、坏部署兼容性与用户取消语义。恢复系统必须明确自身边界，避免把恢复机制变成事故放大器。",
+            "points": [
+              "恢复 ≠ 幂等：Checkpoint 只记录工具“被调用过”，记录不了邮件是否发出、扣款是否落地；防重发必须在工具层使用幂等键",
+              "Schema 版本兼容：给持久状态加版本号，读不出来的跨版本 Checkpoint 应发事件放弃，而非让 Daemon 启动崩溃",
+              "取消必须清标记：用户主动取消是让该 Turn 消失，绝不能在下次启动时热心复活",
+              "避坑清单：调用后才加尝试计数（启动死循环）、缺过期窗口（定时炸弹）、按出身判有人值守（空房间授特权）、补丁路径漏维护标记、绕过 RouteKey 锁并发写"
+            ],
+            "links": [
+              {
+                "label": "【源码】interrupted_recovery.go（标记索引发现 L34 & 强制无人值守 L116）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/daemon/interrupted_recovery.go#L34",
+                "note": "Kocoro 4ec6772：持久化标记索引驱动发现与 IsUnattendedRun 强制约束"
+              },
+              {
+                "label": "【源码】config.go（4 小时过期窗口 L186 / 开关 L194 / 3 次上限 L446）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/config/config.go#L186",
+                "note": "查看三道门默认配置及设计注释"
+              },
+              {
+                "label": "【源码】runner.go L2576（Session 执行前落盘）",
+                "url": "https://github.com/Kocoro-lab/Kocoro/blob/4ec6772/internal/daemon/runner.go#L2576",
+                "note": "验证在 loop.Run 之前落盘的持久性前置条件"
+              },
+              {
+                "label": "【延伸阅读】长任务中的 Mid-Turn Checkpointing",
+                "url": "https://waylandz.com/blog/zh/mid-turn-checkpointing/",
+                "note": "从阶段模型、Watchdog 与 Checkpoint 配合展开"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "为什么恢复机制中的“尝试次数计数（attempts）”必须在模型调用之前落盘，而不是在调用失败之后再加 1？",
+            "options": [
+              "A. 因为 Go 语言不支持在函数返回后修改结构体字段",
+              "B. 如果某次调用直接导致 Daemon 崩溃，调用后的自增代码永远不会执行，计数始终归零，系统将陷入无限重启崩溃的启动死循环",
+              "C. 为了让日志里的数字看起来更大"
+            ],
+            "answer_index": 1,
+            "explanation": "崩溃会打断调用后的落盘逻辑；只有调用前先落盘计数，才能确保坏 Turn 达到上限（如 3 次）后被熔断。"
+          },
+          {
+            "id": "q2",
+            "question": "一个最初由桌面端用户交互发起的 Turn 在 Daemon 重启时被恢复，权限系统应如何判定它是否“有人值守”？",
+            "options": [
+              "A. 强制标记为无人值守（`IsUnattendedRun = true`），因为“有没有人”是执行那一刻的现实，而不是 Session 出身的属性",
+              "B. 沿用 Session 里记录的 `desktop` 来源，继续按有人值守放行高危权限",
+              "C. 随机决定是否有人值守"
+            ],
+            "answer_index": 0,
+            "explanation": "Daemon 启动恢复时并没有真人在场；按出身授权会把有人值守特权授予一个空房间，绕过无人值守拒绝列表。"
+          },
+          {
+            "id": "q3",
+            "question": "当一个中断的 Turn 超过了过期窗口（例如默认 4 小时），恢复系统应该怎么处理？",
+            "options": [
+              "A. 静默删除 Checkpoint，不留任何日志或事件",
+              "B. 忽略过期窗口，坚持把三个月前的操作跑完以保证最终一致性",
+              "C. 放弃恢复，并发出明确的 `interrupted_turn_abandoned` 事件让过期决策可见"
+            ],
+            "answer_index": 2,
+            "explanation": "超期意图所依赖的上下文大概率已失效，绝不能执行；但放弃必须是可见事件而非静默丢弃。"
+          },
+          {
+            "id": "q4",
+            "question": "如果被中断的 Turn 已经调用过发邮件或扣款工具，仅靠 Checkpoint 恢复能保证不重复发邮件吗？",
+            "options": [
+              "A. 能，Checkpoint 会自动回滚所有外部 HTTP 与 SMTP 副作用",
+              "B. 不能，Checkpoint 只记录工具“被调用过”而无法知晓外部副作用是否已落地，必须依赖工具层的幂等键来防止重复执行",
+              "C. 只要把防抖时间调成 0 秒就能保证幂等"
+            ],
+            "answer_index": 1,
+            "explanation": "恢复机制不等于幂等；外部副作用的防重放防线在工具层的幂等键，不在 Checkpoint 层。"
+          }
+        ]
+      }
+    }
+  ]
+}

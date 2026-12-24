@@ -1,0 +1,141 @@
+{
+  "schema_version": "1.1",
+  "slug": "wayland-ch14-dag-workflow",
+  "title": "第 14 章：DAG 工作流",
+  "tl_dr": "DAG（有向无环图）用显式依赖图实现“该并行的并行、该等待的等待”；深入 Temporal 单线程确定性模型（免锁但禁 `time.Now()`）、AwaitWithTimeout 零轮询唤醒与 Kahn 环检测。",
+  "source_url": "https://waylandz.com/ai-agent-book/%E7%AC%AC14%E7%AB%A0-DAG%E5%B7%A5%E4%BD%9C%E6%B5%81/",
+  "source_domain": "waylandz.com",
+  "tags": ["AI Agent", "DAG", "Temporal", "Go"],
+  "reading_minutes": 11,
+  "created_at": "2026-12-24",
+  "series": "wayland-ai-agent-book",
+  "series_title": "AI Agent 架构：从单体到企业级多智能体",
+  "series_subtitle": "Wayland Zhang 著 · 结合 Shannon (Go/Rust/Python) 参考实现的生产级多智能体架构全书（按原书深度无损精读）",
+  "group": "Part 5 · 多 Agent 编排（Ch 13 - 16）",
+  "order": 14,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "DAG 工作流通过有向无环图表达多层嵌套依赖，在保持数据先后一致的前提下压榨最大并行度（如实测将 63s 压到 38s 省 40%）；结构固定用 DAG，需运行时动态改计划再上 Swarm。",
+        "takeaways": [
+          "两种依赖声明：任务依赖（`Dependencies: [\"fetch_data\"]`）与更解耦的数据依赖（`Produces`/`Consumes`）",
+          "Temporal 单线程确定性模型：协程协作式调度写 map 无需 `sync.Mutex`，但严禁使用 `time.Now()`、`time.Sleep()`、`rand`，必须改用 `workflow.Now`/`NewTimer`/`SideEffect`",
+          "依赖等待靠单次 `workflow.AwaitWithTimeout`（状态变化立即唤醒，非轮询）；上线前必须用 Kahn 算法做环检测防死锁"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "Research DAG 拓扑示例",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "3 路并行搜索 → 趋势综合分析 → 报告生成（总耗时 38s vs 串行 63s）",
+        "code": "flowchart TD\n  Start[\"Research DAG 启动\"] --> A[\"academic_search<br/>顶会论文 (18s)\"]\n  Start --> B[\"product_search<br/>产品发布 (15s)\"]\n  Start --> C[\"opensource_search<br/>开源生态 (12s)\"]\n  A & B & C -->|\"AwaitWithTimeout 全部就绪\"| D[\"trend_analysis<br/>综合趋势分析 (9s)\"]\n  D --> E[\"report_generation<br/>生成研究报告 (9s)\"]"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（14.1 - 14.9）",
+      "payload": {
+        "items": [
+          {
+            "title": "14.2 - 14.4 Hybrid 依赖等待：为什么 `AwaitWithTimeout` 不是轮询？",
+            "summary": "很多人误以为等待依赖要写 `for { sleep(5s); check() }`。在 Temporal 中，每当其他任务完成并写入 `completed[id] = true` 引起状态变更，引擎都会立即重算条件并瞬间唤醒下游任务。",
+            "code": "func waitForDependencies(ctx workflow.Context, deps []string, completed map[string]bool, timeout time.Duration) bool {\n    ok, err := workflow.AwaitWithTimeout(ctx, timeout, func() bool {\n        for _, depID := range deps {\n            if !completed[depID] { return false }\n        }\n        return true\n    })\n    return err == nil && ok // timeout (默认 6 分钟) 仅兜底永远无法完成的依赖\n}"
+          },
+          {
+            "title": "14.5 Temporal 单线程确定性铁律（Go 开发者必背）",
+            "summary": "工作流崩溃重启时 Temporal 会从事件历史重放代码——任何非确定性调用都会导致重放结果分叉、工作流直接卡死。",
+            "table": {
+              "headers": ["操作", "错误写法（破坏重放确定性）", "正确写法（Temporal 确定性 API）"],
+              "rows": [
+                ["获取当前时间", "`time.Now()`", "`workflow.Now(ctx)`"],
+                ["定时休眠", "`time.Sleep(30 * time.Second)`", "`workflow.NewTimer(ctx, 30 * time.Second)`"],
+                ["随机数 / 外部副作用", "`rand.Intn(100)`", "`workflow.SideEffect(ctx, ...)`"],
+                ["共享 map 并发写", "盲目加 `sync.Mutex` 或原生 `go func()`", "用 `workflow.Go`，单线程协作调度天然线程安全"]
+              ]
+            }
+          },
+          {
+            "title": "14.8 五大常见坑（含 Kahn 环检测）& 失败传播思考",
+            "summary": "必须用 Kahn 拓扑排序在执行前检测循环依赖（如 `train_model ↔ validate` 互等死锁）；主题名统一小写加下划线防大小写失配。",
+            "points": [
+              "五大坑：① 循环依赖死锁（用 Kahn 算法入度检测）；② 依赖超时设太短（建议默认 6 分钟）；③ 并发度设 20 触发限流（个人 3–5，团队 5–10）；④ 忘开 `PassDependencyResults` 导致下游拿不到上游结果；⑤ 主题名 `Financial_Data` vs `financial_data` 大小写不一致",
+              "进阶薄弱点提醒：若把失败任务也标记为完成来防卡死，下游会拿着缺失输入空跑——更优做法是上游失败时级联跳过直接/间接依赖分支，而让独立分支照常完成"
+            ],
+            "links": [
+              {
+                "label": "【必读】execution/hybrid.go（ExecuteHybrid 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/patterns/execution/hybrid.go",
+                "note": "看 waitForDependencies、信号量并发与结果注入"
+              },
+              {
+                "label": "【选读】strategies/dag.go（DAGWorkflow 源码）",
+                "url": "https://github.com/Kocoro-lab/Shannon/blob/main/go/orchestrator/internal/workflows/strategies/dag.go",
+                "note": "看策略选择与依赖检测逻辑"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在 Temporal Go 工作流代码里，为什么不能直接调用 `time.Now()` 或 `rand.Intn()`？",
+            "options": [
+              "A. Temporal 故障恢复依赖从事件历史确定性重放代码，非确定性调用会导致重放路径与原执行不一致",
+              "B. 因为 Go 标准库没有 time 包",
+              "C. 会导致 JSON 无法序列化"
+            ],
+            "answer_index": 0,
+            "explanation": "必须使用 `workflow.Now(ctx)`、`workflow.NewTimer`、`workflow.SideEffect` 保证重放确定性。"
+          },
+          {
+            "id": "q2",
+            "question": "在 DAG 执行前运行 Kahn 拓扑排序算法，最核心的防事故作用是什么？",
+            "options": [
+              "A. 提前检测出循环依赖（如 A 等 B、B 等 A），防止运行时死锁",
+              "B. 自动帮模型压缩 Token",
+              "C. 替代所有外部 API 鉴权"
+            ],
+            "answer_index": 0,
+            "explanation": "若拓扑排序访问节点数小于总子任务数，说明图中存在环，应在启动前直接报错。"
+          },
+          {
+            "id": "q3",
+            "question": "为什么 `workflow.AwaitWithTimeout` 等待任务依赖时不会造成高频轮询开销？",
+            "options": [
+              "A. 它每 1 毫秒死循环检查一次 CPU",
+              "B. 引擎仅在 workflow 状态发生变化（如上游完成写入 completed map）时重新求值并立即唤醒，timeout 只做最坏兜底",
+              "C. 它直接跳过了所有前置依赖"
+            ],
+            "answer_index": 1,
+            "explanation": "状态驱动的事件唤醒既零轮询浪费，又能保证依赖一完成下游就瞬间启动。"
+          },
+          {
+            "id": "q4",
+            "question": "什么时候应该选 DAG，什么时候应该升级到 Swarm？",
+            "options": [
+              "A. 任何场景都无脑上 Swarm",
+              "B. 任务结构固定、依赖清晰用 DAG；中途需要动态增派 Agent、修改计划或实时响应人类介入时升级 Swarm",
+              "C. 任何场景都只能用纯串行"
+            ],
+            "answer_index": 1,
+            "explanation": "DAG 胜在确定性与可预测性，Swarm 胜在动态适应与实时协作。"
+          }
+        ]
+      }
+    }
+  ]
+}

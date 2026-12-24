@@ -1,0 +1,175 @@
+{
+  "schema_version": "1.1",
+  "slug": "adp-ch19-evaluation-monitoring",
+  "title": "第 19 章：评估与监控（Evaluation and Monitoring）",
+  "tl_dr": "智能体的概率性与动态环境特性决定了传统单元通过/失败测试远远不够：需建立涵盖响应语义评估、延迟/Token 持久化监控、LLM-as-a-Judge 细粒度评分、智能体执行轨迹（Trajectory）6 大比对指标、Google ADK 三态评测体系（Web UI / pytest / CLI）以及面向高风险企业场景的“高级承包商（Contractors）”四支柱合约框架。",
+  "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2019_%20Evaluation%20and%20Monitoring",
+  "source_domain": "adp.xindoo.xyz",
+  "tags": ["Agentic Design Patterns", "Evaluation", "Monitoring", "LLM-as-a-Judge", "Google ADK", "Agent Trajectory"],
+  "reading_minutes": 12,
+  "created_at": "2026-12-24",
+  "series": "agentic-design-patterns",
+  "series_title": "Agentic Design Patterns",
+  "series_subtitle": "Antonio Gulli 著 · 《Agentic Design Patterns》21 大 AI 智能体设计模式深度无损精读（含实战代码、架构法则与参考文献）",
+  "group": "Part 3 · 协作、推理与治理（Ch 15 - 21）",
+  "order": 19,
+  "sections": [
+    {
+      "id": "sec-tldr",
+      "type": "tldr",
+      "nav_label": "核心速览",
+      "payload": {
+        "headline": "评估智能体不能只看最终答案的精确字符串匹配，必须同步度量“结果质量、运行指标（延迟/Token）、执行轨迹（Trajectory）与团队协作效能”。",
+        "takeaways": [
+          "七大核心落地场景：线上实时性能跟踪、版本/策略 A/B 测试、自动化合规与安全审计、企业级 AI 合约治理、概念漂移检测、行为异常检测与学习曲线评估",
+          "三大评估范式权衡：人工评估最细腻但不可扩展、自动化客观指标高效但难测完整能力、LLM-as-a-Judge 兼具扩展性与定性深度（但易忽略中间步骤且受限于评审模型能力）",
+          "轨迹与 ADK 工程化评测：用 6 种轨迹比对指标（精确/按序/任意顺序/精确度/召回率/单工具）审计推理步骤；Google ADK 提供 `test` 单测文件 + `evalset` 多轮集成集，支持 `adk web`、`pytest` (`AgentEvaluator.evaluate`) 与 `adk eval` CLI 三种执行通道",
+          "从智能体演进到高级承包商（Contractors）：通过正式化合约、动态协商与反馈、以质量为中心的迭代自检、子合约层次分解四大支柱，将概率性助手升级为可问责的高可靠生产引擎"
+        ]
+      }
+    },
+    {
+      "id": "sec-diagram",
+      "type": "diagram",
+      "nav_label": "全链路评估监控与承包商闭环",
+      "payload": {
+        "engine": "mermaid",
+        "caption": "从离线轨迹/LLM-as-a-Judge 评测到线上延迟/Token/漂移监控与高级承包商合约验证闭环",
+        "code": "flowchart TD\n  Spec[\"正式化 AI 合约 / EvalSet 基准\"] --> Neg[\"动态协商与歧义澄清\"]\n  Neg --> Exec[\"智能体 / 多智能体执行<br/>(记录 Tool Call 轨迹 + Token + 延迟)\"]\n  Exec --> Eval1[\"1. 轨迹比对<br/>(Exact / In-Order / Any-Order / P&R)\"]\n  Exec --> Eval2[\"2. LLM-as-a-Judge 评分<br/>(结构化 Rubric JSON 输出)\"]\n  Exec --> Eval3[\"3. 运行期可观测性<br/>(Prometheus / BigQuery / Datadog)\"]\n  Eval1 --> Gate{\"质量与合规门禁\"}\n  Eval2 --> Gate\n  Eval3 --> Drift[\"漂移与异常检测 + A/B 对比\"]\n  Gate -->|\"未达标: 自检重做\"| Exec\n  Gate -->|\"达标交付\"| Done[\"可审计交付成果\"]\n  Drift -->|\"反馈迭代\"| Spec"
+      }
+    },
+    {
+      "id": "sec-concepts",
+      "type": "concepts",
+      "nav_label": "全章深度拆解（5 大核心板块）",
+      "payload": {
+        "items": [
+          {
+            "title": "19.1 评估方法对比：从精确匹配陷阱到 LLM-as-a-Judge",
+            "summary": "简单的字符串精确匹配会把语义完全等价的 `\"The capital of France is Paris.\"` 与 `\"Paris is the capital of France.\"` 误判为 `0.0` 分。生产级评估需要引入 Levenshtein/Jaccard 字符串相似度、Embedding 余弦语义相似度、RAG 忠实度/相关性指标、延迟与 Token 持久化监控（Prometheus/BigQuery/Datadog），以及面向主观品质的 LLM-as-a-Judge。",
+            "table": {
+              "headers": ["评估方法", "核心优势", "主要局限"],
+              "rows": [
+                ["人工评估（Human Evaluation）", "能捕捉极其细微的语义与行为瑕疵", "难以规模化、成本高、耗时长且受主观因素影响"],
+                ["LLM-as-a-Judge", "标准一致、高效、可大规模自动化定性评估", "容易忽略中间推理步骤，且上限受限于评审模型自身能力"],
+                ["自动化客观指标（Automated Metrics）", "高扩展、低成本、结果完全客观可复现", "难以完整衡量开放式生成与复杂协作能力"]
+              ]
+            }
+          },
+          {
+            "title": "19.2 实战代码：Token 消耗监控与 Gemini LLM-as-a-Judge 评分器",
+            "summary": "原书给出了 `LLMInteractionMonitor` 跟踪输入/输出 Token（生产环境需替换为真实 API Tokenizer 计费统计），以及完整的 `LLMJudgeForLegalSurvey` 实战类：通过五维 1–5 分量表（清晰精确性、中立无偏见、相关性、完整性、受众适配度）+ `temperature=0.2` + `response_mime_type=\"application/json\"` 输出结构化评分、理由、改进清单与推荐动作。",
+            "code": "import google.generativeai as genai, json\n\nclass LLMJudgeForLegalSurvey:\n    def __init__(self, model_name: str = \"gemini-1.5-flash-latest\", temperature: float = 0.2):\n        self.model = genai.GenerativeModel(model_name)\n        self.temperature = temperature\n\n    def judge_survey_question(self, survey_question: str) -> dict | None:\n        prompt = f\"{LEGAL_SURVEY_RUBRIC}\\n---\\n**LEGAL SURVEY QUESTION:**\\n{survey_question}\\n---\"\n        resp = self.model.generate_content(\n            prompt,\n            generation_config=genai.types.GenerationConfig(\n                temperature=self.temperature,\n                response_mime_type=\"application/json\",\n            ),\n        )\n        if not resp.parts:\n            return None  # 被安全过滤器拦截时检查 resp.prompt_feedback.safety_ratings\n        return json.loads(resp.text)  # 包含 overall_score, rationale, detailed_feedback, concerns, recommended_action"
+          },
+          {
+            "title": "19.3 智能体轨迹（Trajectory）、多智能体协同评估与 Google ADK 三通道",
+            "summary": "由于智能体行为具概率性，评估必须深入“轨迹”（工具选择与调用序列）。Google ADK 提供两类标准化评测文件与三种执行方式：单会话单元测试用 JSON `test` 文件（配 `test_config.json`），复杂多轮集成测试用 `evalset` 文件；支持 `adk web` 交互式录制评测、`pytest` 调用 `AgentEvaluator.evaluate` 接入 CI/CD、以及 `adk eval` CLI 自动化批量回归。",
+            "points": [
+              "轨迹比对 6 大指标：Exact Match（高风险场景严格一致）、In-Order Match（顺序正确，允许额外步骤）、Any-Order Match（不限顺序，允许额外步骤）、Precision（预测动作相关性）、Recall（关键必要动作覆盖率）、Single-Tool Use（检验特定工具是否被调用）",
+              "多智能体团队评估 4 大核心追问：（1）交接协作是否准确（如航班 Agent 是否把正确日期传给酒店 Agent）；（2）是否制定并遵守计划且不陷入死循环（如反复搜租车卡死）；（3）是否为任务路由了正确的专职 Agent（实时天气 Agent vs 泛化常识 Agent）；（4）增加新 Agent 是否真正提升整体效能而非引发冲突拖慢系统"
+            ]
+          },
+          {
+            "title": "19.4 从普通智能体演进到“高级承包商（Advanced Contractors）”",
+            "summary": "针对简短模糊提示词在企业级高风险生产环境过于脆弱的问题（Agent Companion, Gulli et al.），原书提出借鉴法律服务协议的“承包商”模型，以四大支柱构建确定性与可问责性：",
+            "points": [
+              "支柱 1 正式化合约（Formalized Contract）：作为任务唯一事实来源（SSOT），精确约定可交付物格式（如 20 页 Q1 欧区销售 PDF + 5 张图表）、允许数据源、工作范围、计算成本与截止时间",
+              "支柱 2 动态协商与反馈生命周期（Dynamic Negotiation）：执行前承包商主动审查条款、暴露歧义与权限障碍（如“XYZ 数据库无权限，请提供凭证或批准改用公开替代库”），把昂贵失败消灭在启动前",
+              "支柱 3 以质量为中心的迭代执行（Quality-Focused Iterative Execution）：不盲目追求首字低延迟，而是生成多套方案并对照合约内嵌单元测试与性能/安全/可读性指标循环自检，只提交全部过关的版本",
+              "支柱 4 子合约层次化分解（Hierarchical Decomposition via Subcontracts）：主承包商充当项目经理，将宏观合约（如开发电商 App）拆解为 UI/UX、鉴权、数据库、支付网关等独立子合约，分包给专职子智能体"
+            ]
+          },
+          {
+            "title": "19.5 At a Glance 速览法则、工程坑与原书参考文献",
+            "summary": "What：智能体在动态环境中易出现概念漂移、工具误调与目标偏离；Why：通过指标监控 + 轨迹比对 + LLM-as-a-Judge + ADK CI/CD 评测 + 承包商正式合约建立持续质量防线；Rule of Thumb：适用于线上生产环境、版本 A/B 对比、受监管合规审计及需评估复杂工具调用链与主观质量的场景。",
+            "tip": "工程避坑：（1）生产环境延迟与 Token 数据绝不能只 `print` 到控制台，必须持久化到时序库（Prometheus/InfluxDB）、数仓（BigQuery/PostgreSQL）或可观测平台（Datadog/Grafana Cloud）以支持趋势与漂移告警；（2）使用 LLM-as-a-Judge 时需防范被安全策略静默拦截（检查 `response.parts` 与 `safety_ratings`）并保持低温（如 `0.2`）确保打分稳定。",
+            "links": [
+              {
+                "label": "Google ADK Web（交互式评测 UI）",
+                "url": "https://github.com/google/adk-web",
+                "note": "支持交互式录制会话并导出 evalset"
+              },
+              {
+                "label": "Google ADK Evaluate 官方文档",
+                "url": "https://google.github.io/adk-docs/evaluate/",
+                "note": "test 文件、evalset、pytest 与 adk eval CLI 详解"
+              },
+              {
+                "label": "Survey on Evaluation of LLM-based Agents (arXiv:2503.16416)",
+                "url": "https://arxiv.org/abs/2503.16416",
+                "note": "LLM 智能体评估综述论文"
+              },
+              {
+                "label": "Agent-as-a-Judge: Evaluate Agents with Agents (arXiv:2410.10934)",
+                "url": "https://arxiv.org/abs/2410.10934",
+                "note": "用智能体评估智能体的研究论文"
+              },
+              {
+                "label": "Agent Companion Whitepaper (Gulli et al., Kaggle)",
+                "url": "https://www.kaggle.com/whitepaper-agent-companion",
+                "note": "高级承包商（Contractors）四支柱架构原始白皮书"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-quiz",
+      "type": "quiz",
+      "nav_label": "随堂自测（4 题）",
+      "payload": {
+        "questions": [
+          {
+            "id": "q1",
+            "question": "在评估智能体工具调用轨迹（Trajectory）时，如果业务场景允许智能体多执行一些辅助步骤，但要求核心关键动作必须按预定先后顺序完成，应选用哪种比对指标？",
+            "options": [
+              "A. Exact Match（精确匹配）",
+              "B. In-Order Match（按序匹配）",
+              "C. Single-Tool Use（单工具使用）",
+              "D. 简单字符串 `==` 匹配"
+            ],
+            "answer_index": 1,
+            "explanation": "In-Order Match 要求正确动作按预定顺序出现且允许夹杂额外步骤；Exact Match 不允许任何多余步骤，Any-Order Match 不限制顺序。"
+          },
+          {
+            "id": "q2",
+            "question": "对比 Human Evaluation、LLM-as-a-Judge 与 Automated Metrics 三种评估方法，以下哪项描述最准确？",
+            "options": [
+              "A. LLM-as-a-Judge 既一致又可扩展，但可能忽略中间推理步骤且受限于评审模型自身能力",
+              "B. 人工评估最容易扩展且成本最低",
+              "C. 自动化客观指标能够完美衡量所有主观有用性与复杂多智能体协作能力",
+              "D. 精确字符串匹配可以直接替代语义相似度评估"
+            ],
+            "answer_index": 0,
+            "explanation": "原书对比表明确指出 LLM-as-a-Judge 的优势是一致、高效、可扩展，劣势是易忽略中间步骤并受限于 LLM 本身能力。"
+          },
+          {
+            "id": "q3",
+            "question": "Google ADK 支持哪三种方式执行智能体评估，且 `test` 文件与 `evalset` 文件分别适用于什么场景？",
+            "options": [
+              "A. 仅支持人工在控制台肉眼查看日志",
+              "B. 支持 `adk web`（交互式 UI）、`pytest`（编程集成 CI/CD）与 `adk eval`（命令行自动化）；`test` 文件适合开发期单会话快速单元测试，`evalset` 适合复杂多轮集成测试",
+              "C. `test` 文件只用于多智能体压测，`evalset` 只用于单句问答",
+              "D. ADK 仅支持 Java JUnit，不支持 Python pytest"
+            ],
+            "answer_index": 1,
+            "explanation": "ADK 通过三通道覆盖交互调试、CI/CD 集成与自动回归，并以单会话 `test` 文件和多会话 `evalset` 文件分层管理测试用例。"
+          },
+          {
+            "id": "q4",
+            "question": "在“从智能体到高级承包商（Contractors）”的四大支柱中，“动态协商与反馈生命周期”核心解决什么痛点？",
+            "options": [
+              "A. 强制要求智能体跳过需求澄清立刻输出草稿",
+              "B. 让承包商在执行前主动审查正式合约，指出缺失权限（如无法访问专有数据库）、歧义或风险并与用户协商替代方案，将昂贵失败消灭在启动前",
+              "C. 用更便宜的模型替换所有单元测试",
+              "D. 自动向客户发送商业发票"
+            ],
+            "answer_index": 1,
+            "explanation": "动态协商把单向模糊指令变成双向对齐协议，在正式投入算力执行前提前消除歧义与资源阻塞风险。"
+          }
+        ]
+      }
+    }
+  ]
+}
