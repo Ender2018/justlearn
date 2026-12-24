@@ -5,7 +5,13 @@
   "tl_dr": "路由模式为智能体引入条件逻辑与动态决策能力，打破提示词链的固定线性路径。通过 LLM 分类、向量语义嵌入、确定性规则或微调判别式分类器四种路由机制，结合 LangChain `RunnableBranch` 或 Google ADK `Auto-Flow` 子智能体委托，将多样化请求精准分发至专精处理链路。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%202_%20Routing",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Routing", "RunnableBranch", "Google ADK", "LangGraph"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Routing",
+    "RunnableBranch",
+    "Google ADK",
+    "LangGraph"
+  ],
   "reading_minutes": 11,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,19 +47,44 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（四大机制 · 用例 · LangChain vs ADK）",
+      "nav_label": "全章深度拆解（四大机制 · 用例 · 选型法则）",
       "payload": {
         "items": [
           {
             "title": "1. 四大路由实现机制深度对比",
             "summary": "路由的核心是“评估条件并导向目标路径”。原书系统区分了四种工程实现路线——并非所有路由都该无脑调用昂贵的大模型：",
             "table": {
-              "headers": ["路由机制", "核心原理", "延迟与确定性", "最佳适用场景"],
+              "headers": [
+                "路由机制",
+                "核心原理",
+                "延迟与确定性",
+                "最佳适用场景"
+              ],
               "rows": [
-                ["LLM-based Routing", "提示 LLM 分析输入并仅输出指定类别标识（如 `booker`/`info`）", "延迟较高，强语义理解但存在格式漂移风险", "复杂多意图、细微语义、需要上下文推理的开放式查询"],
-                ["Embedding-based Routing", "将输入转为向量嵌入，与各路由描述向量做相似度匹配（语义路由）", "低延迟、低成本，基于语义而非死板关键词", "意图类别较多且稳定、对响应速度敏感的语义分发"],
-                ["Rule-based Routing", "基于关键词、正则、字段格式或元数据的 `if-else`/`switch`", "微秒级、100% 确定性，但无法处理新颖表达", "结构化载荷分流（JSON/CSV）、高优先级关键词拦截、合规硬路由"],
-                ["ML Model-based Routing", "在标注语料上监督微调轻量判别式分类器（LLM 仅离线合成训练数据）", "极低推理延迟与成本，决策逻辑固化在权重中", "高并发生产流量、已有历史标注数据的垂直业务分诊"]
+                [
+                  "LLM-based Routing",
+                  "提示 LLM 分析输入并仅输出指定类别标识（如 `booker`/`info`）",
+                  "延迟较高，强语义理解但存在格式漂移风险",
+                  "复杂多意图、细微语义、需要上下文推理的开放式查询"
+                ],
+                [
+                  "Embedding-based Routing",
+                  "将输入转为向量嵌入，与各路由描述向量做相似度匹配（语义路由）",
+                  "低延迟、低成本，基于语义而非死板关键词",
+                  "意图类别较多且稳定、对响应速度敏感的语义分发"
+                ],
+                [
+                  "Rule-based Routing",
+                  "基于关键词、正则、字段格式或元数据的 `if-else`/`switch`",
+                  "微秒级、100% 确定性，但无法处理新颖表达",
+                  "结构化载荷分流（JSON/CSV）、高优先级关键词拦截、合规硬路由"
+                ],
+                [
+                  "ML Model-based Routing",
+                  "在标注语料上监督微调轻量判别式分类器（LLM 仅离线合成训练数据）",
+                  "极低推理延迟与成本，决策逻辑固化在权重中",
+                  "高并发生产流量、已有历史标注数据的垂直业务分诊"
+                ]
               ]
             },
             "tip": "注意 ML 路由与 LLM 路由的本质区别：ML 路由在推理时完全不运行生成式提示词，而是用微调后的判别模型直接分类；LLM 仅在离线预处理阶段用来合成增强训练数据。"
@@ -68,17 +99,7 @@
             ]
           },
           {
-            "title": "3. LangChain 实战：`RunnableBranch` 显式路由与分支委派",
-            "summary": "在 LangChain 中，先用 `coordinator_router_chain` 让模型仅输出单个分类词（`booker` / `info` / `unclear`），再通过 `RunnableBranch` 按条件把原始请求字典路由至对应处理函数，并务必配置默认兜底分支。",
-            "code": "from langchain_google_genai import ChatGoogleGenerativeAI\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain_core.output_parsers import StrOutputParser\nfrom langchain_core.runnables import RunnablePassthrough, RunnableBranch\n\nllm = ChatGoogleGenerativeAI(model=\"gemini-2.5-flash\", temperature=0)\n\n# 1. 路由分类链：强制只输出单个路由标签\ncoordinator_router_prompt = ChatPromptTemplate.from_messages([\n    (\"system\", \"\"\"Analyze the user's request and output ONLY one word:\n    - 'booker' for booking flights or hotels\n    - 'info' for general information questions\n    - 'unclear' if it doesn't fit either category\"\"\"),\n    (\"user\", \"{request}\")\n])\ncoordinator_router_chain = coordinator_router_prompt | llm | StrOutputParser()\n\n# 2. 定义各分支处理逻辑与 RunnableBranch 显式分发\nbranches = {\n    \"booker\": RunnablePassthrough.assign(output=lambda x: booking_handler(x[\"request\"][\"request\"])),\n    \"info\": RunnablePassthrough.assign(output=lambda x: info_handler(x[\"request\"][\"request\"])),\n    \"unclear\": RunnablePassthrough.assign(output=lambda x: unclear_handler(x[\"request\"][\"request\"])),\n}\ndelegation_branch = RunnableBranch(\n    (lambda x: x[\"decision\"].strip() == \"booker\", branches[\"booker\"]),\n    (lambda x: x[\"decision\"].strip() == \"info\", branches[\"info\"]),\n    branches[\"unclear\"]  # 默认兜底分支\n)\n\n# 3. 串联路由决策与分支执行\ncoordinator_agent = (\n    {\"decision\": coordinator_router_chain, \"request\": RunnablePassthrough()}\n    | delegation_branch\n    | (lambda x: x[\"output\"])\n)\nresult = coordinator_agent.invoke({\"request\": \"Book me a flight to London.\"})"
-          },
-          {
-            "title": "4. Google ADK 实战：`sub_agents` 驱动的 Auto-Flow 自动委托",
-            "summary": "与 LangChain/LangGraph 显式编写条件分支不同，Google ADK 通过为协调器声明 `sub_agents`（每个子智能体配备各自的 `FunctionTool` 与清晰的 `description`），由框架内置的 Auto-Flow 机制自动完成 LLM 驱动的意图路由与委托。",
-            "code": "from google.adk.agents import Agent\nfrom google.adk.runners import InMemoryRunner\nfrom google.adk.tools import FunctionTool\n\nbooking_tool = FunctionTool(booking_handler)\ninfo_tool = FunctionTool(info_handler)\n\nbooking_agent = Agent(\n    name=\"Booker\",\n    model=\"gemini-2.0-flash\",\n    description=\"Handles all flight and hotel booking requests via booking tool.\",\n    tools=[booking_tool]\n)\ninfo_agent = Agent(\n    name=\"Info\",\n    model=\"gemini-2.0-flash\",\n    description=\"Answers general information questions via info tool.\",\n    tools=[info_tool]\n)\n\n# 声明 sub_agents 即默认开启 ADK Auto-Flow 委托路由\ncoordinator = Agent(\n    name=\"Coordinator\",\n    model=\"gemini-2.0-flash\",\n    instruction=(\n        \"Analyze incoming requests and delegate to 'Booker' (flights/hotels) \"\n        \"or 'Info' (general questions). Do not answer the user directly.\"\n    ),\n    sub_agents=[booking_agent, info_agent]\n)"
-          },
-          {
-            "title": "5. 速览（At a Glance）、架构选型与原书参考文献",
+            "title": "3. 速览（At a Glance）、架构选型与原书参考文献",
             "summary": "What：单一线性流程无法适应多样化输入与状态变化；Why：引入条件逻辑，依据意图/规则/语义相似度将控制流动态导向最合适的工具或子智能体；Rule of Thumb：当系统需要对输入进行分诊（Triage）或在多条独立工作流/子智能体间做选择时，立刻引入路由模式。",
             "points": [
               "LangGraph vs Google ADK 选型：若业务需要基于全局累积状态做复杂多步跳转与可视化图拓扑，选 LangGraph 显式状态图；若能力边界清晰、以离散工具/专精智能体委托为主，Google ADK 的 Auto-Flow 更简洁",
@@ -102,54 +123,199 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（LangChain vs ADK）",
+      "payload": {
+        "summary": "同一路由需求在两大主流框架下的实现范式对比：点击上方标签切换框架，点击下方步骤聚焦核心行与工程避坑点。",
+        "tabs": [
+          {
+            "id": "langchain",
+            "label": "LangChain · RunnableBranch（显式分支）",
+            "language": "python",
+            "code": "from langchain_google_genai import ChatGoogleGenerativeAI\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain_core.output_parsers import StrOutputParser\nfrom langchain_core.runnables import RunnablePassthrough, RunnableBranch\n\nllm = ChatGoogleGenerativeAI(model=\"gemini-2.5-flash\", temperature=0)\n\n# 1. 路由分类链：强制只输出单个路由标签\ncoordinator_router_prompt = ChatPromptTemplate.from_messages([\n    (\"system\", \"\"\"Analyze the user's request and output ONLY one word:\n    - 'booker' for booking flights or hotels\n    - 'info' for general information questions\n    - 'unclear' if it doesn't fit either category\"\"\"),\n    (\"user\", \"{request}\")\n])\ncoordinator_router_chain = coordinator_router_prompt | llm | StrOutputParser()\n\n# 2. 定义各分支处理逻辑与 RunnableBranch 显式分发\nbranches = {\n    \"booker\": RunnablePassthrough.assign(output=lambda x: booking_handler(x[\"request\"][\"request\"])),\n    \"info\": RunnablePassthrough.assign(output=lambda x: info_handler(x[\"request\"][\"request\"])),\n    \"unclear\": RunnablePassthrough.assign(output=lambda x: unclear_handler(x[\"request\"][\"request\"])),\n}\ndelegation_branch = RunnableBranch(\n    (lambda x: x[\"decision\"].strip() == \"booker\", branches[\"booker\"]),\n    (lambda x: x[\"decision\"].strip() == \"info\", branches[\"info\"]),\n    branches[\"unclear\"]  # 默认兜底分支\n)\n\n# 3. 串联路由决策与分支执行\ncoordinator_agent = (\n    {\"decision\": coordinator_router_chain, \"request\": RunnablePassthrough()}\n    | delegation_branch\n    | (lambda x: x[\"output\"])\n)\nresult = coordinator_agent.invoke({\"request\": \"Book me a flight to London.\"})",
+            "steps": [
+              {
+                "title": "Step 1 · 约束分类输出空间",
+                "lines": [
+                  6,
+                  16
+                ],
+                "note": "设置 temperature=0 并在 System Prompt 中强制只输出单个词（booker / info / unclear），将开放式生成收敛为可控路由标签。"
+              },
+              {
+                "title": "Step 2 · 显式路由与防御性兜底",
+                "lines": [
+                  24,
+                  28
+                ],
+                "note": "工程避坑：LLM 输出常带前后空格或换行，精确比对前必须 .strip()；最后一行无条件挂载 branches['unclear'] 作为默认兜底分支。"
+              },
+              {
+                "title": "Step 3 · 透传原文并串联执行",
+                "lines": [
+                  31,
+                  35
+                ],
+                "note": "通过 RunnablePassthrough() 保留原始 request 字典与路由决策 decision 并行传入下游分支，避免经过分类链后丢失用户原文。"
+              }
+            ]
+          },
+          {
+            "id": "adk",
+            "label": "Google ADK · Auto-Flow（声明式委托）",
+            "language": "python",
+            "code": "from google.adk.agents import Agent\nfrom google.adk.runners import InMemoryRunner\nfrom google.adk.tools import FunctionTool\n\nbooking_tool = FunctionTool(booking_handler)\ninfo_tool = FunctionTool(info_handler)\n\nbooking_agent = Agent(\n    name=\"Booker\",\n    model=\"gemini-2.0-flash\",\n    description=\"Handles all flight and hotel booking requests via booking tool.\",\n    tools=[booking_tool]\n)\ninfo_agent = Agent(\n    name=\"Info\",\n    model=\"gemini-2.0-flash\",\n    description=\"Answers general information questions via info tool.\",\n    tools=[info_tool]\n)\n\n# 声明 sub_agents 即默认开启 ADK Auto-Flow 委托路由\ncoordinator = Agent(\n    name=\"Coordinator\",\n    model=\"gemini-2.0-flash\",\n    instruction=(\n        \"Analyze incoming requests and delegate to 'Booker' (flights/hotels) \"\n        \"or 'Info' (general questions). Do not answer the user directly.\"\n    ),\n    sub_agents=[booking_agent, info_agent]\n)",
+            "steps": [
+              {
+                "title": "Step 1 · 声明专精子智能体与边界契约",
+                "lines": [
+                  8,
+                  19
+                ],
+                "note": "无需手写分类 Prompt！每个子智能体的 description 就是 Auto-Flow 的路由依据，写得越互斥清晰，委托命中率越高。"
+              },
+              {
+                "title": "Step 2 · 挂载 sub_agents 自动启用委托",
+                "lines": [
+                  21,
+                  30
+                ],
+                "note": "协调器只需声明 instruction 与 sub_agents，框架内置 Auto-Flow 自动完成意图仲裁与控制权移交（生产上线前注意补齐无法委托时的兜底澄清路径）。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "易混淆",
+            "front": "ML 分类器路由和 LLM 路由在“推理阶段”的本质区别是什么？",
+            "back": "ML 路由推理时不运行任何生成式 Prompt，而是用监督微调后的轻量判别模型直接分类（极低延迟、零 Token 成本）；LLM 仅在离线预处理阶段用来合成增强训练数据。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "工程避坑",
+            "front": "在基于 LLM 的语义路由与专家委托架构中，最容易导致路由失灵的 2 个设计盲区是什么？",
+            "back": "1) 各下游分支或专家的能力边界描述模糊、职责重叠，导致路由器难以稳定仲裁意图；2) 忘记配置兜底/澄清分支（Fallback），遇到模糊或越界输入时引发误派发或流程中断。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "防御性设计",
+            "front": "使用 LLM 作为路由器输出分支标签时，为什么必须做输出规范化校验并保留默认兜底分支？",
+            "back": "生成式模型输出具有概率性，常夹带首尾空白、换行或多余解释文本；不做清洗与枚举校验会导致精确条件匹配失效，不设默认兜底分支则会在长尾输入下让整条路由链异常中断。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "架构选型",
+            "front": "“显式条件状态图路由”与“声明式专家自动委托”分别适合什么业务场景？",
+            "back": "当业务需要基于全局累积状态做复杂多步跳转、循环回退和可视化确定性拓扑控制时，选显式条件状态图；当各专家/工具能力边界清晰、以离散意图分发为主时，声明式自动委托更简洁易维护。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在高并发生产客服系统中，已有大量历史标注意图数据，希望路由延迟极低且推理时不消耗生成式 LLM Token，应优先选择哪种路由机制？",
+            "kind": "concept",
+            "question": "对比“规则路由、Embedding 语义路由与 LLM 路由”三种常见路由机制，以下哪项架构权衡判断最准确？",
             "options": [
-              "A. 基于机器学习模型的路由（监督微调轻量判别式分类器，将路由逻辑编码在权重中）",
-              "B. 每次请求都调用超大推理模型写一段分析再分类",
-              "C. 完全不做路由，把所有工具一次性塞给单体提示词"
+              "A. 规则路由极速且 100% 确定但缺乏语义泛化；Embedding 语义路由延迟低且适合意图冷启动；LLM 路由语义理解最灵活，但延迟与 Token 成本最高",
+              "B. Embedding 语义路由完全不需要预定义意图描述，因此在复杂多条件推理上总是优于 LLM 路由",
+              "C. 规则路由只能用于文本关键词匹配，无法基于数据结构或系统状态字段进行分支判断"
             ],
             "answer_index": 0,
-            "explanation": "原书明确区分了 ML 分类器路由与 LLM 路由：前者在推理时直接用微调判别模型分类，低延迟、低成本，LLM 仅可离线用于合成训练数据。"
+            "explanation": "三种路由机制在确定性、延迟、成本与语义灵活性上呈梯度权衡：生产架构常按“规则拦截 → 语义/判别模型主分流 → LLM 长尾兜底”分层组合。"
           },
           {
             "id": "q2",
-            "question": "对比 LangChain (`RunnableBranch`) 与 Google ADK (`sub_agents`) 在实现路由时的核心架构差异，以下哪项正确？",
+            "kind": "concept",
+            "question": "关于“基于机器学习分类器的路由（ML Model-based Routing）”，以下哪项描述是正确的？",
             "options": [
-              "A. LangChain 显式编写分类链与 `RunnableBranch` 条件分支；Google ADK 通过在 Coordinator 中声明 `sub_agents` 与指令，由框架内置的 Auto-Flow 自动完成 LLM 驱动的委托",
-              "B. Google ADK 只能使用 `if-else` 规则路由，不支持 LLM 决策",
-              "C. LangChain 的 `RunnableBranch` 不能配置默认兜底分支"
+              "A. 推理时直接调用监督微调后的轻量判别模型做分类，不运行生成式提示词；LLM 仅可在离线阶段用于合成增强训练数据",
+              "B. 推理时每次先调用大模型生成思维链，再把思维链交由正则表达式提取路由标签",
+              "C. 与 Embedding 语义路由完全等价，既不需要历史标注语料，也无需任何模型训练过程"
             ],
             "answer_index": 0,
-            "explanation": "LangChain/LangGraph 强于显式条件分支与状态图拓扑控制，而 Google ADK 偏向声明式工具与子智能体 Auto-Flow 自动委托。"
+            "explanation": "ML 分类器路由把决策逻辑固化在判别模型权重中，具备极低延迟与零生成式 Token 成本；LLM 仅可在离线阶段辅助数据增强。"
           },
           {
             "id": "q3",
-            "question": "在 LangChain 路由代码示例中，为什么条件判断里特意写了 `x['decision'].strip() == 'booker'` 并在最后放置了 `branches['unclear']`？",
-            "options": [
-              "A. `.strip()` 防止 LLM 输出多余空格/换行导致精确字符串匹配失败；末尾默认分支兜底未命中或意图不明的请求，避免流程崩溃",
-              "B. `.strip()` 是为了把英文翻译成中文",
-              "C. 只是为了增加代码行数，没有任何工程作用"
+            "kind": "scenario",
+            "title": "高并发电商客服分诊改版",
+            "context": "日均 500 万次咨询，90% 集中在 12 个固定意图（查物流、退换货等），团队已积累 20 万条人工标注工单；业务要求 P99 路由延迟 < 80ms，且不能因 LLM 输出漂移导致误分。",
+            "constraints": [
+              "500万/日高并发",
+              "P99 < 80ms",
+              "已有 20 万标注数据"
             ],
-            "answer_index": 0,
-            "explanation": "生成式模型输出具有概率性，去除首尾空白并保留默认兜底分支是 LLM 路由最基本的防御性工程实践。"
+            "question": "作为架构师，你会优先落地哪种入口路由架构？",
+            "options": [
+              "A. 全量走 LLM-based Routing + Structured Outputs 强制枚举输出",
+              "B. 规则路由拦截强特征 + 微调轻量 ML 分类器主路由 + 低置信度回退 LLM",
+              "C. 纯 Embedding 语义路由，将用户问题与 12 个意图描述向量做余弦相似度匹配"
+            ],
+            "answer_index": 1,
+            "explanation": "高并发且已有充足标注语料时，分层混合路由（规则 + 微调判别分类器 + LLM 长尾兜底）在延迟、成本与细粒度准确率上全面最优。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "Structured Outputs 虽能消除格式漂移，但 500 万/日全走 LLM 的 Token 成本极高，且首字延迟很难稳定压在 P99 < 80ms，更适合低频开放式复杂意图。"
+              },
+              {
+                "verdict": "best",
+                "detail": "充分利用 20 万标注数据：规则路由微秒级处理明确特征，轻量判别模型吃掉 90% 常规流量（毫秒级、零 Token），仅把低置信度长尾请求交给 LLM 兜底。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "速度和成本远优于方案 A，但浪费了现成的 20 万标注数据，在细粒度业务边界（如“催发货”vs“改收货地址”）上精度不如监督微调模型；更适合冷启动阶段。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "某自动化文档管道需要根据 API 载荷的明确字段格式（JSON vs CSV）分发给对应的解析函数，哪种路由方式最合适？",
-            "options": [
-              "A. 基于规则的路由（Rule-based Routing），速度快且 100% 确定",
-              "B. 必须调用 LLM 判断这段文本像不像 CSV",
-              "C. 使用多轮反思循环来猜测数据格式"
+            "kind": "scenario",
+            "title": "自动化文档摄入管道异常排查",
+            "context": "团队用 LLM 路由对上游 Webhook 推送的 JSON/CSV/XML 载荷做格式分流，结果高峰期频繁出现 CSV 被误判为普通文本，且偶发因模型多输出了空白换行符导致分支匹配失败、落入默认报错。",
+            "constraints": [
+              "结构化格式特征明确",
+              "偶发输出格式漂移",
+              "零容错要求"
             ],
-            "answer_index": 0,
-            "explanation": "对于明确的结构化字段、格式或元数据分流，规则路由具有确定性与零推理成本优势，无需杀鸡用牛刀。"
+            "question": "最根本的工程重构方案是哪一项？",
+            "options": [
+              "A. 换成更贵的大参数推理模型来做 JSON/CSV/XML 格式判断",
+              "B. 将格式分流降级为确定性规则路由（基于媒体类型与结构探测），仅对非结构化正文内容再引入 LLM 语义路由并做好输出清洗、枚举校验与兜底分支",
+              "C. 保留 LLM 路由，只在所有分支外层捕获异常并静默丢弃失配消息"
+            ],
+            "answer_index": 1,
+            "explanation": "确定性结构特征绝不应交给概率性 LLM 判断；先用微秒级规则路由解决 100% 确定的载荷分流，再在真正需要语义理解的环节使用带防御性校验的 LLM 路由。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "杀鸡用牛刀：换更大模型既增加延迟和成本，仍无法从根本上消除概率性输出导致的格式误判。"
+              },
+              {
+                "verdict": "best",
+                "detail": "职责分离的最优实践：结构化载荷分流用规则路由保证微秒级与 100% 确定性，LLM 只用在真正需要语义推理的环节并配合防御性校验。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "静默丢弃异常只会掩盖数据丢失事故，没有解决路由机制选型错误与输出清洗缺失的根因。"
+              }
+            ]
           }
         ]
       }

@@ -5,7 +5,15 @@
   "tl_dr": "工具使用模式（常通过 Function Calling 实现）打破大语言模型静态训练数据的孤岛，经由“工具定义 → LLM 决策 → 结构化调用生成 → 编排层执行 → 结果回传 → 最终生成”六步闭环，让智能体能够查实时数据、调 API/数据库、跑沙盒代码甚至委派其他智能体；本章完整覆盖 LangChain、CrewAI、Google ADK 三大内置工具与 Vertex AI Extensions。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%205_%20Tool%20Use",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Tool Use", "Function Calling", "LangChain", "CrewAI", "Google ADK", "Vertex Extensions"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Tool Use",
+    "Function Calling",
+    "LangChain",
+    "CrewAI",
+    "Google ADK",
+    "Vertex Extensions"
+  ],
   "reading_minutes": 13,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,7 +49,7 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（原理 · 用例 · 三框架实战 · 对比）",
+      "nav_label": "全章深度拆解（原理 · 用例 · 框架对比 · 避坑法则）",
       "payload": {
         "items": [
           {
@@ -57,31 +65,46 @@
             ]
           },
           {
-            "title": "2. LangChain & CrewAI 实战：工具绑定与健壮异常处理",
-            "summary": "LangChain 采用两阶段模式（`@langchain_tool` 定义工具 → `create_tool_calling_agent` 绑定模型与含 `agent_scratchpad` 的模板 → `AgentExecutor` 运行）。CrewAI 示例则展示了一条重要工程最佳实践：**工具应返回干净的原始数据类型（如 `float`）或在查无数据时抛出标准异常（`ValueError`），而不是返回模糊的错误字符串**，迫使 Agent 正确感知并处理异常。",
-            "code": "# --- A. LangChain Tool-Calling Agent 核心片段 ---\nfrom langchain_core.tools import tool as langchain_tool\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain.agents import create_tool_calling_agent, AgentExecutor\n\n@langchain_tool\ndef search_information(query: str) -> str:\n    \"\"\"Provides factual information on a given topic (e.g., 'capital of France').\"\"\"\n    return simulated_results.get(query.lower(), \"default result\")\n\nagent_prompt = ChatPromptTemplate.from_messages([\n    (\"system\", \"You are a helpful assistant.\"),\n    (\"human\", \"{input}\"),\n    (\"placeholder\", \"{agent_scratchpad}\"),  # 必需：存放中间工具调用与观察结果\n])\nagent = create_tool_calling_agent(llm, [search_information], agent_prompt)\nagent_executor = AgentExecutor(agent=agent, tools=[search_information], verbose=True)\n\n# --- B. CrewAI 工具最佳实践：返回原始 float 或抛出 ValueError ---\nfrom crewai import Agent, Task, Crew\nfrom crewai.tools import tool\n\n@tool(\"Stock Price Lookup Tool\")\ndef get_stock_price(ticker: str) -> float:\n    \"\"\"Returns simulated stock price as float; raises ValueError if not found.\"\"\"\n    price = {\"AAPL\": 178.15, \"GOOGL\": 1750.30, \"MSFT\": 425.50}.get(ticker.upper())\n    if price is None:\n        raise ValueError(f\"Simulated price for ticker '{ticker.upper()}' not found.\")\n    return price"
-          },
-          {
-            "title": "3. Google ADK 实战：三大原生工具与 Vertex AI Extensions",
-            "summary": "Google ADK 内置了丰富的开箱即用企业级工具，无需手写底层封装即可赋予 Agent 搜索、沙盒计算与私有数据检索能力：",
-            "code": "from google.adk.agents import Agent, LlmAgent\nfrom google.adk import agents\nfrom google.adk.tools import google_search\nfrom google.adk.code_executors import BuiltInCodeExecutor\n\n# 1. Google Search 实时联网搜索智能体\nsearch_agent = Agent(\n    name=\"basic_search_agent\", model=\"gemini-2.0-flash-exp\",\n    instruction=\"Answer questions by searching the internet.\",\n    tools=[google_search]\n)\n\n# 2. BuiltInCodeExecutor 沙盒 Python 计算智能体（解决概率生成不擅精确计算的问题）\ncode_agent = LlmAgent(\n    name=\"calculator_agent\", model=\"gemini-2.0-flash\",\n    code_executor=BuiltInCodeExecutor(),\n    instruction=\"Write and execute Python code to calculate math expressions. Return only plain numerical text.\"\n)\n\n# 3. VSearchAgent 企业级 Vertex AI Search 智能体（支持流式输出与来源归因 grounding_metadata）\nvsearch_agent = agents.VSearchAgent(\n    name=\"q2_strategy_vsearch_agent\", model=\"gemini-2.0-flash-exp\",\n    datastore_id=DATASTORE_ID, model_parameters={\"temperature\": 0.0}\n)"
-          },
-          {
-            "title": "4. 框架工具机制与 Vertex AI Extensions 横向对比",
+            "title": "2. 框架工具机制与 Vertex AI Extensions 横向对比",
             "summary": "不同框架在工具定义、执行托管方式及企业级治理能力上有清晰边界，选型时应重点区分“客户端手动执行”与“平台自动托管执行”：",
             "table": {
-              "headers": ["方案 / 框架", "工具定义方式", "执行责任方", "核心优势与特色"],
+              "headers": [
+                "方案 / 框架",
+                "工具定义方式",
+                "执行责任方",
+                "核心优势与特色"
+              ],
               "rows": [
-                ["LangChain", "`@tool` 装饰器 + Pydantic/docstring Schema", "客户端 `AgentExecutor` 拦截执行", "生态庞大，支持 `asyncio.gather` 并发调用与灵活自定义 Prompt"],
-                ["CrewAI", "`@tool(\"名称\")` + 角色化 `Agent`/`Task` 绑定", "Crew 运行时执行并回传结果/异常", "天然面向多角色协作，强类型返回与异常捕获语义清晰"],
-                ["Google ADK", "`FunctionTool` 或原生工具（`google_search` / `BuiltInCodeExecutor` / `VSearchAgent`）", "ADK `Runner` 事件流驱动（`run` / `run_async`）", "预构建企业工具齐全，内置沙盒代码解释器与 `grounding_metadata` 溯源"],
-                ["Vertex AI Extensions", "结构化 API Wrapper（预构建或自定义扩展）", "Vertex AI 平台**自动服务端执行**", "企业级安全、数据隐私与性能保障，与 Google 生态无缝集成"]
+                [
+                  "LangChain",
+                  "`@tool` 装饰器 + Pydantic/docstring Schema",
+                  "客户端 `AgentExecutor` 拦截执行",
+                  "生态庞大，支持 `asyncio.gather` 并发调用与灵活自定义 Prompt"
+                ],
+                [
+                  "CrewAI",
+                  "`@tool(\"名称\")` + 角色化 `Agent`/`Task` 绑定",
+                  "Crew 运行时执行并回传结果/异常",
+                  "天然面向多角色协作，强类型返回与异常捕获语义清晰"
+                ],
+                [
+                  "Google ADK",
+                  "`FunctionTool` 或原生工具（`google_search` / `BuiltInCodeExecutor` / `VSearchAgent`）",
+                  "ADK `Runner` 事件流驱动（`run` / `run_async`）",
+                  "预构建企业工具齐全，内置沙盒代码解释器与 `grounding_metadata` 溯源"
+                ],
+                [
+                  "Vertex AI Extensions",
+                  "结构化 API Wrapper（预构建或自定义扩展）",
+                  "Vertex AI 平台**自动服务端执行**",
+                  "企业级安全、数据隐私与性能保障，与 Google 生态无缝集成"
+                ]
               ]
             },
             "tip": "在调试 ADK `BuiltInCodeExecutor` 异步事件流时，需先检查 `part.executable_code`（生成的 Python 代码）和 `part.code_execution_result`（执行状态与 stdout），再提取最终 `part.text` 避免将中间调试输出误当最终答案。"
           },
           {
-            "title": "5. 速览（At a Glance）、工程避坑与原书参考文献",
+            "title": "3. 速览（At a Glance）、工程避坑与原书参考文献",
             "summary": "What：LLM 知识静态且与外部系统断开，无法获取实时数据或执行真实操作；Why：通过向 LLM 清晰描述外部工具，由模型生成结构化调用请求并经编排层执行后回传结果，赋予智能体行动能力；Rule of Thumb：凡是涉及实时数据、私有数据库、精确数学计算、代码执行或触发外部系统动作的任务，都必须使用 Tool Use 模式。",
             "points": [
               "工程避坑 1（描述决定命中率）：LLM 完全依赖工具名、docstring 与参数类型描述来决定何时调用，模糊的 docstring 会直接导致误调或漏调",
@@ -115,54 +138,231 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（LangChain · CrewAI · ADK）",
+      "payload": {
+        "summary": "三大主流框架的 Tool Use 实战范式对比：点击标签切换 LangChain 工具绑定、CrewAI 健壮异常处理，以及 Google ADK 三大开箱即用原生企业工具。",
+        "tabs": [
+          {
+            "id": "langchain",
+            "label": "LangChain · AgentExecutor 工具绑定",
+            "language": "python",
+            "code": "from langchain_core.tools import tool as langchain_tool\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain.agents import create_tool_calling_agent, AgentExecutor\n\n@langchain_tool\ndef search_information(query: str) -> str:\n    \"\"\"Provides factual information on a given topic (e.g., 'capital of France').\"\"\"\n    return simulated_results.get(query.lower(), \"default result\")\n\nagent_prompt = ChatPromptTemplate.from_messages([\n    (\"system\", \"You are a helpful assistant.\"),\n    (\"human\", \"{input}\"),\n    (\"placeholder\", \"{agent_scratchpad}\"),  # 必需：存放中间工具调用与观察结果\n])\nagent = create_tool_calling_agent(llm, [search_information], agent_prompt)\nagent_executor = AgentExecutor(agent=agent, tools=[search_information], verbose=True)",
+            "steps": [
+              {
+                "title": "Step 1 · 用 @tool 与清晰 docstring 声明契约",
+                "lines": [
+                  5,
+                  8
+                ],
+                "note": "LLM 完全依赖函数名、参数类型注解与 docstring 来决定何时触发工具；docstring 写得越具体、含清晰示例，工具命中率越高。"
+              },
+              {
+                "title": "Step 2 · 预留必需的 agent_scratchpad 占位符",
+                "lines": [
+                  10,
+                  14
+                ],
+                "note": "`(\"placeholder\", \"{agent_scratchpad}\")` 用于记录多步工具调用请求与外部返回的 Observation，缺少该占位符会导致工具调用智能体无法运转。"
+              },
+              {
+                "title": "Step 3 · 绑定模型并交由 AgentExecutor 拦截执行",
+                "lines": [
+                  15,
+                  16
+                ],
+                "note": "LLM 仅生成结构化调用意图，真正执行 Python 函数并把结果喂回上下文的是外层 `AgentExecutor`。"
+              }
+            ]
+          },
+          {
+            "id": "crewai",
+            "label": "CrewAI · 强类型返回与显式异常",
+            "language": "python",
+            "code": "from crewai import Agent, Task, Crew\nfrom crewai.tools import tool\n\n@tool(\"Stock Price Lookup Tool\")\ndef get_stock_price(ticker: str) -> float:\n    \"\"\"Returns simulated stock price as float; raises ValueError if not found.\"\"\"\n    price = {\"AAPL\": 178.15, \"GOOGL\": 1750.30, \"MSFT\": 425.50}.get(ticker.upper())\n    if price is None:\n        raise ValueError(f\"Simulated price for ticker '{ticker.upper()}' not found.\")\n    return price",
+            "steps": [
+              {
+                "title": "Step 1 · 声明工具名称与原始数值返回类型",
+                "lines": [
+                  4,
+                  6
+                ],
+                "note": "工具应返回干净的原始数据类型（如 `float`）而非拼接好的自然语言句子，既提高工具复用性，也便于下游精确计算。"
+              },
+              {
+                "title": "Step 2 · 查无数据时抛出标准 ValueError",
+                "lines": [
+                  7,
+                  10
+                ],
+                "note": "工程最佳实践：不要吞掉异常或返回模糊的错误字符串，直接抛出明确的标准 Python 异常（`ValueError`），迫使 Agent 准确感知失败并按任务规范上报或补救。"
+              }
+            ]
+          },
+          {
+            "id": "adk",
+            "label": "Google ADK · 三大原生企业工具",
+            "language": "python",
+            "code": "from google.adk.agents import Agent, LlmAgent\nfrom google.adk import agents\nfrom google.adk.tools import google_search\nfrom google.adk.code_executors import BuiltInCodeExecutor\n\n# 1. Google Search 实时联网搜索智能体\nsearch_agent = Agent(\n    name=\"basic_search_agent\", model=\"gemini-2.0-flash-exp\",\n    instruction=\"Answer questions by searching the internet.\",\n    tools=[google_search]\n)\n\n# 2. BuiltInCodeExecutor 沙盒 Python 计算智能体（解决概率生成不擅精确计算的问题）\ncode_agent = LlmAgent(\n    name=\"calculator_agent\", model=\"gemini-2.0-flash\",\n    code_executor=BuiltInCodeExecutor(),\n    instruction=\"Write and execute Python code to calculate math expressions. Return only plain numerical text.\"\n)\n\n# 3. VSearchAgent 企业级 Vertex AI Search 智能体（支持流式输出与来源归因 grounding_metadata）\nvsearch_agent = agents.VSearchAgent(\n    name=\"q2_strategy_vsearch_agent\", model=\"gemini-2.0-flash-exp\",\n    datastore_id=DATASTORE_ID, model_parameters={\"temperature\": 0.0}\n)",
+            "steps": [
+              {
+                "title": "Step 1 · google_search 实时联网搜索",
+                "lines": [
+                  6,
+                  11
+                ],
+                "note": "开箱即用挂载 `google_search` 工具，打破模型训练截止日期限制，快速赋予 Agent 实时公网信息检索能力。"
+              },
+              {
+                "title": "Step 2 · BuiltInCodeExecutor 沙盒精确计算",
+                "lines": [
+                  13,
+                  18
+                ],
+                "note": "挂载内置安全代码执行器处理复杂数学与逻辑运算；调试异步事件流时记得先检查 `part.executable_code` 和 `part.code_execution_result`，再取最终 `part.text`。"
+              },
+              {
+                "title": "Step 3 · VSearchAgent 私有知识库溯源检索",
+                "lines": [
+                  20,
+                  24
+                ],
+                "note": "直接绑定企业 `DATASTORE_ID` 并设 `temperature=0.0`，支持流式输出与 `grounding_metadata` 来源归因（生产环境务必用 Secret Manager 与最小权限管控）。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心机制",
+            "front": "在标准 Tool Use（Function Calling）六步闭环中，LLM 和编排层各自的职责边界是什么？",
+            "back": "LLM 负责根据工具 Schema 决策并生成结构化调用意图（工具名 + 参数 JSON），并不直接发起网络请求或执行代码；编排层负责拦截并实际执行外部工具，再将观察结果（Observation）回传给 LLM 整合生成最终回答。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "易混淆",
+            "front": "服务端托管工具扩展（如平台级 Extensions）与标准 Function Calling 最核心的架构区别是什么？",
+            "back": "执行责任方不同：服务端托管扩展由 AI 平台在服务端自动托管执行，并提供企业级安全、隐私与性能保障；而标准 Function Calling 需要由客户端应用或编排层自行拦截并执行外部函数。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "工程避坑",
+            "front": "设计 Agent 自定义工具时，为什么推荐返回干净的原始数据类型并在查无数据时显式报错，而不是返回“抱歉未找到”这类友好自然语言文案？",
+            "back": "干净的原始结构化数据可提升复用性并消除自然语言解析歧义；显式抛出标准异常或结构化错误信号能迫使 Agent 明确感知调用失败，防止模型把模糊的客套文案误当成正常业务数据继续产生幻觉。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "核心概念",
+            "front": "为什么现代 Agent 架构将“Function Calling”升维为广义的“Tool Calling”？它涵盖了哪些能力载体？",
+            "back": "工具不再局限于本地代码函数，还可涵盖远程 REST/GraphQL API、企业私有知识库检索、沙盒代码执行器（卸载精确数学与数据分析），甚至是将另一个专精领域子智能体封装为可调用工具。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在标准 Tool Use（Function Calling）六步流程中，实际执行外部 API 或 Python 函数的是谁？",
+            "kind": "concept",
+            "question": "在标准 Tool Use（Function Calling）六步交互闭环中，以下哪项关于执行流程的描述完全正确？",
             "options": [
-              "A. LLM 本身只生成包含工具名和参数的结构化调用请求（如 JSON），真正执行外部函数并回传结果的是智能体框架或编排层",
-              "B. LLM 的神经网络权重会直接向互联网发送 HTTP 请求",
-              "C. 必须由最终用户手动复制参数去终端运行"
+              "A. LLM 在推理时直接建立网络连接调用外部 REST API，拿到返回值后再一次性输出给用户",
+              "B. 编排层先无条件执行所有注册工具并把全部结果塞进 Prompt，再让 LLM 从中挑选有用的片段",
+              "C. LLM 依据工具定义生成结构化调用请求（JSON），编排层拦截并实际执行外部工具后，将观察结果（Observation）回传给 LLM 整合生成回答或触发下一步调用"
             ],
-            "answer_index": 0,
-            "explanation": "LLM 负责推理决策与生成结构化调用意图，编排层拦截该意图后执行实际代码并将 Observation 喂回 LLM 上下文。"
+            "answer_index": 2,
+            "explanation": "LLM 永远只输出结构化的调用意图；实际执行与安全控制由编排层完成，再通过中间工具轨迹（Observation）回喂给模型。"
           },
           {
             "id": "q2",
-            "question": "原书明确指出了 Vertex AI Extensions 与标准 Function Calling 之间最核心的架构差异是什么？",
+            "kind": "concept",
+            "question": "对比服务端托管工具扩展（如 Vertex AI Extensions）与标准 Function Calling，两者在系统架构上的核心分界点是什么？",
             "options": [
-              "A. Vertex AI 会自动在服务端执行 Extensions（并提供企业级安全/隐私控制），而 Function Calling 需要用户或客户端编排层手动执行函数",
-              "B. Vertex AI Extensions 只能用来画图，不能调用 API",
-              "C. Function Calling 不支持传递参数"
+              "A. 服务端托管扩展由平台在服务端自动执行并内置企业级安全与隐私控制，而标准 Function Calling 需由客户端或编排层自行执行外部工具",
+              "B. 标准 Function Calling 只能调用本地代码函数，无法对接远程 HTTP API 或数据库查询",
+              "C. 服务端托管扩展仅支持只读检索类操作，而标准 Function Calling 才能执行带写副作用的外部动作"
             ],
             "answer_index": 0,
-            "explanation": "执行责任方不同：Extensions 由平台自动托管执行，Function Calling 则将执行控制权留在客户端/编排层。"
+            "explanation": "两者的核心差异在于执行责任方不同：“服务端自动托管执行” vs “客户端/编排层手动执行”。"
           },
           {
             "id": "q3",
-            "question": "在 CrewAI 股票查询工具示例中，当传入的股票代码不存在时，原书为什么特意示范抛出 `ValueError` 而不是返回一个普通的错误提示字符串？",
-            "options": [
-              "A. 返回干净的原始数据（`float`）或抛出标准 Python 异常可提高工具复用性，并迫使 Agent 明确识别失败事件以按指令决定下一步处理",
-              "B. 因为 CrewAI 的 `@tool` 装饰器禁止函数返回字符串",
-              "C. 抛出 `ValueError` 会自动重试直到股票上市"
+            "kind": "scenario",
+            "title": "金融投研 Agent 工具调用频繁漏调与静默幻觉",
+            "context": "团队封装了一个股价查询工具，但命名极其含糊（仅叫“查数据”）、缺少参数说明，且查不到股票代码时只返回客套字符串“抱歉没查到”。上线后模型经常不调工具直接瞎编价格，查无代码时还会把错误文案当成停牌继续编造分析。",
+            "constraints": [
+              "工具命中率低",
+              "查无数据时触发幻觉",
+              "需支持多步观察记录"
             ],
-            "answer_index": 0,
-            "explanation": "干净的返回类型与显式异常让工具更易复用，同时避免 Agent 把模糊的错误文本误当正常业务数据继续幻觉。"
+            "question": "最系统、治本的工程改造方案是哪一项？",
+            "options": [
+              "A. 在 System Prompt 里反复强调“请务必诚实，不要编造股价”，保持工具签名和返回值不变",
+              "B. 语义化重命名工具并补全精确用途描述与强类型参数 Schema，返回干净原始数值并在查无数据时显式返回标准错误/异常，同时确保编排层完整回传中间工具观察轨迹",
+              "C. 把所有上市公司的历史股价直接硬编码写进 System Prompt，彻底移除工具调用"
+            ],
+            "answer_index": 1,
+            "explanation": "清晰的语义命名与 Schema 决定模型能否准确命中，强类型返回 + 显式错误信号避免静默幻觉，完整的中间观察轨迹保障多步推理连贯。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "只靠口头叮嘱无法弥补模糊工具签名导致的不触发，也无法阻止模型错误解读模糊字符串返回值。"
+              },
+              {
+                "verdict": "best",
+                "detail": "同时修复了工具可发现性（精确命名 + Schema）、结果契约（原始数值 + 显式错误）与编排层中间观察上下文三大根因。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "实时股价动态变化且体量庞大，硬编码进 Prompt 既立刻过时又撑爆上下文窗口，违背 Tool Use 的核心初衷。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "在 LangChain 中使用 `create_tool_calling_agent` 构建工具调用智能体时，`ChatPromptTemplate` 中必须包含哪个占位符，否则智能体无法记录中间工具调用与观察结果？",
-            "options": [
-              "A. `(\"placeholder\", \"{agent_scratchpad}\")`",
-              "B. `(\"placeholder\", \"{system_cache}\")`",
-              "C. `(\"placeholder\", \"{tool_binary}\")`"
+            "kind": "scenario",
+            "title": "企业内部策略文档问答 + 精确财务测算助手选型",
+            "context": "某企业构建高管决策助手：需要基于内部私有 Q2 战略文档库回答问题并附带严格来源归因，同时支持复杂复合增长率与敏感度测算，且要求企业级安全合规与零硬编码密钥。",
+            "constraints": [
+              "私有企业文档需来源归因",
+              "复杂数学零误差",
+              "企业级安全合规"
             ],
-            "answer_index": 0,
-            "explanation": "`agent_scratchpad` 是 LangChain 工具调用智能体存放多步思考、工具调用请求与返回结果（Observation）的标准占位符。"
+            "question": "基于工具使用模式，哪种工具架构组合最契合该需求？",
+            "options": [
+              "A. 仅挂载公网搜索工具，让 LLM 在 Prompt 中自行心算复合增长率",
+              "B. 把私有战略文档全文传给纯文本 LLM，手写正则从输出中猜测引用来源",
+              "C. 组合“带溯源元数据的私有企业检索工具”与“沙盒代码执行工具”（卸载精确数学测算），密钥与访问权限通过托管密钥库与最小权限账号管理"
+            ],
+            "answer_index": 2,
+            "explanation": "私有知识库检索工具解决企业内网事实与来源归因，沙盒代码执行器消除 LLM 心算误差，配合密钥托管与最小权限原则满足安全合规。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "公网搜索无法检索企业私有文档库，且 LLM 心算复合增长率极易出错。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "小规模文档下勉强可用，但缺乏企业级检索扩展性与原生来源归因能力，且仍未解决复杂数学计算误差。"
+              },
+              {
+                "verdict": "best",
+                "detail": "精准匹配三大需求：私有库溯源检索、沙盒代码精确计算与企业级密钥/最小权限安全控制。"
+              }
+            ]
           }
         ]
       }

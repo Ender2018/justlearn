@@ -155,54 +155,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "架构权衡",
+            "front": "与 Docker 容器或传统虚拟机相比，WASI 沙箱在高频 AI Agent 代码执行场景下的核心优势与短板是什么？",
+            "back": "优势是纯库级内嵌、无 daemon 依赖、亚毫秒（<1ms）启动与 <10MB 内存开销，适合每秒数十次的工具调用；短板是系统调用与原生 C 扩展生态受限，复杂环境仍需配合容器或微虚拟机。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "安全治理",
+            "front": "WASI 沙箱如何通过“能力模型（Capability-Based Security）”在文件系统、网络与环境变量上实现硬隔离？",
+            "back": "遵循“默认零权限、不存在即无法绕过”：文件系统仅暴露显式 preopen 的受限目录；WASI preview1 根本不提供网络 socket API（阻断外联与 SSRF）；默认清空宿主环境变量防密钥泄露，标准 IO 走有界内存管道。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "生产避坑",
+            "front": "为什么在 Wasmtime 等 WASM 沙箱中已经设置了 CPU 指令配额（Fuel），还必须叠加协作式墙钟超时（Epoch）？",
+            "back": "Fuel 仅在执行 CPU 指令时扣减，若恶意代码进入阻塞等待则几乎不消耗 Fuel；叠加后台定时递增的 Epoch 中断机制，才能同时封死“死循环算力耗尽”与“长时间挂起占资源”两类 DoS 攻击。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "安全治理",
+            "front": "在沙箱挂载宿主机白名单目录前，为什么必须先对路径执行规范化（canonicalize）并与预期真实路径严格比对？",
+            "back": "防止符号链接逃逸攻击：若攻击者在允许目录内预先构造指向 `/etc` 等敏感目录的软链接，仅靠字符串前缀校验会被轻松绕过，规范化后比对不一致则直接拒绝挂载。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Wasmtime 沙箱中，为什么已经设置了 `Fuel`（CPU 指令配额）上限，还必须额外开启 `Epoch` 机制与后台 ticker？",
+            "kind": "concept",
+            "question": "在异步服务运行时（如 Tokio）中嵌入 WASI 沙箱执行不可信代码时，为什么必须将 WASM 实例执行卸载到专用阻塞线程池？",
             "options": [
-              "A. 因为 Fuel 只能限制内存大小",
-              "B. Fuel 只在执行 CPU 指令时消耗，代码阻塞等待 I/O 时不消耗 Fuel；必须配合 Epoch（每 100ms 递增）实现墙钟时间的协作式中断",
-              "C. 因为 Epoch 可以让代码运行速度翻倍"
+              "A. 因为 Wasmtime 引擎在单线程下无法校验 WebAssembly 字节码魔数",
+              "B. 因为阻塞线程池会自动为沙箱开启独立的 Linux 网络命名空间与 cgroups",
+              "C. 因为 WASM 字节码执行是同步耗时操作，直接在异步事件循环线程中运行会卡死调度器，导致同节点所有并发请求失去响应"
             ],
-            "answer_index": 1,
-            "explanation": "Fuel 管计算量、Epoch 管墙钟超时，两者互补才能防止既消耗 CPU 又长时间挂起占资源的攻击。"
+            "answer_index": 2,
+            "explanation": "异步运行时线程数量有限且依赖协作式让出；同步长耗时的沙箱计算必须交给专用阻塞线程池执行，保护服务整体吞吐与健康探针。"
           },
           {
             "id": "q2",
-            "question": "Shannon 在挂载 `allowed_paths` 前调用 `canonicalize()` 并校验规范化后的路径与预期完全一致，主要是为了防御哪种攻击？",
+            "kind": "concept",
+            "question": "关于 AI Agent 代码执行的安全纵深防御，以下哪项原则最准确？",
             "options": [
-              "A. 符号链接逃逸（如攻击者创建 `/tmp/safe -> /etc`，绕过路径白名单读取宿主机敏感目录）",
-              "B. 防止文件名包含中文字符",
-              "C. 防止磁盘空间不足"
+              "A. WASI 沙箱提供系统级硬隔离底线，但仍需前置输入校验、模块大小与内存声明预检以及后置输出审核共同构成多层防线",
+              "B. 只要启用了 WASI 沙箱，就可以放心地把宿主机环境变量透传给沙箱以省去工具鉴权开发",
+              "C. 只要在提示词中要求模型不生成危险代码，再配合关键词正则过滤即可完全替代隔离沙箱"
             ],
             "answer_index": 0,
-            "explanation": "不做路径规范化校验时，白名单路径如果指向符号链接，WASI 会把宿主机真实目标目录暴露进沙箱。"
+            "explanation": "提示词约束与正则过滤极易被绕过，透传宿主环境变量会直接泄露密钥；只有“输入校验 + 零权限沙箱 + 输出审核”才能形成可靠纵深防御。"
           },
           {
             "id": "q3",
-            "question": "为什么 `WasiSandbox` 必须在 `tokio::task::spawn_blocking` 中调用 WASM 模块的 `_start`，而不能直接在 async 函数中同步执行？",
+            "kind": "scenario",
+            "title": "高频 Python 代码执行 Agent 的冷启动与 gRPC 传输瓶颈",
+            "context": "一个数据分析 Agent 每秒触发数十次短时 Python 脚本运算。团队最初为每次执行冷启动 Docker 容器，导致延迟超 200ms 且内存飙升；切换为 WASI 后，若每次通过 gRPC 传输约 20MB 的 Python WASM 解释器二进制，又直接撞上 gRPC 默认 4MB 消息上限失败。",
+            "constraints": ["亚毫秒级冷启动", "禁止外联与访问宿主机", "避开 gRPC 4MB 消息限制"],
+            "question": "以下哪种工程落地架构最合理？",
             "options": [
-              "A. Wasmtime 只能在多线程下编译",
-              "B. WASM 执行是同步阻塞操作（可能耗时数秒到数十秒），直接在 async 上下文运行会卡死 Tokio 异步运行时，阻塞其他所有并发请求",
-              "C. `spawn_blocking` 会自动开启网络访问权限"
+              "A. 将 gRPC 最大消息限制调大到 50MB，每次调用仍将 20MB 解释器与脚本打包传输以保持完全无状态",
+              "B. 将预编译 Python WASM 解释器以只读卷挂载在沙箱执行节点本地，gRPC 仅传解释器路径与轻量脚本 stdin，并配足线性内存与表元素上限（如 ≥10000）",
+              "C. 放弃隔离沙箱，直接在 Python 服务进程内用 `exec()` 执行生成代码，仅通过静态正则拦截 `os.system`"
             ],
             "answer_index": 1,
-            "explanation": "把 CPU 密集或同步阻塞的 WASM 执行卸载到专用阻塞线程池，才能保证异步运行时响应健康。"
+            "explanation": "本地只读挂载解释器 + 传路径规避了网络大载荷瓶颈与篡改风险，同时配足表元素上限（CPython WASM 至少需 5400+ 表元素）确保正常启动。",
+            "option_feedbacks": [
+              {
+                "verdict": "acceptable",
+                "detail": "调大消息上限虽能跑通，但每秒数十次重复传输 20MB 二进制会打满内网带宽并大幅拖慢端到端延迟。"
+              },
+              {
+                "verdict": "best",
+                "detail": "彻底消除大文件网络传输与容器冷启动开销，只读挂载防篡改，且满足 CPython WASM 运行的资源下限要求。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "进程内 `exec()` 加正则黑名单几乎毫无安全性可言，攻击者可通过反射或编码轻易逃逸并接管宿主机。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "`python_wasi_executor.py` 通过 gRPC 调用 Agent Core 执行 Python 代码时，为什么只传递 `wasm_path` 而不直接传递 `python-3.11.4.wasm` 的二进制内容？",
+            "kind": "scenario",
+            "title": "抵御符号链接逃逸与混合资源耗尽红队测试",
+            "context": "安全团队对代码执行沙箱发起渗透测试：先在允许目录内构造指向宿主机 `/etc` 的软链接试图越权读文件；再提交一段“先死循环计算、再长时间挂起、并持续追加 1MB 字符串”的恶意脚本。",
+            "constraints": ["零宿主机敏感文件泄露", "同时防 CPU 与墙钟时间耗尽", "内存超限时优雅返回而非崩溃"],
+            "question": "以下哪套沙箱配置能完整拦下全部测试向量？",
             "options": [
-              "A. Python WASM 解释器约 20MB，远超 gRPC 默认 4MB 消息上限，直接传输会失败；且只传路径由 Agent Core 本地只读加载更高效",
-              "B. gRPC 协议不支持传输二进制数据",
-              "C. 为了让用户代码可以自行修改解释器文件"
+              "A. 挂载前强制路径规范化比对并只读授权（仅会话专属目录可写）、移除网络能力、同时开启 Fuel 指令配额 + Epoch 墙钟中断 + 内存上限（内存增长失败返回错误而非直接 trap）",
+              "B. 用字符串前缀校验路径是否以允许目录开头，并仅依赖外部 30 秒进程超时强杀",
+              "C. 挂载全局 `/tmp` 读写目录供脚本复用缓存，仅通过 Fuel 限制 CPU 指令总数"
             ],
             "answer_index": 0,
-            "explanation": "解释器以 `:ro` 只读卷挂载在 Agent Core 本地，gRPC 仅传轻量路径与待执行脚本 stdin 即可。"
+            "explanation": "规范化比对堵死软链接逃逸，Fuel + Epoch + StoreLimits 组合封死计算、挂起与内存三类资源耗尽攻击。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "文件系统、网络、CPU、墙钟时间与内存五维防线齐全，能精准拦截全部渗透测试向量并保持运行时稳定。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "字符串前缀校验无法识别符号链接逃逸，且缺少内存上限会在 30 秒超时前就把宿主机内存打爆。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "开放全局 `/tmp` 会导致跨会话数据泄露，且单靠 Fuel 无法中断不消耗指令的阻塞挂起。"
+              }
+            ]
           }
         ]
       }

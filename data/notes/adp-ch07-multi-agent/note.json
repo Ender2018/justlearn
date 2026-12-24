@@ -5,7 +5,13 @@
   "tl_dr": "当复杂多领域任务超出单体智能体的技能与工具边界，多智能体协作通过任务分解、专才分工与标准化通信协议实现协同增效：系统梳理 6 种协作范式与 6 种通信拓扑，并提供 CrewAI 顺序团队及 Google ADK 层次/循环/顺序/并行/Agent-as-a-Tool 五大实战代码。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%207_%20Multi-Agent%20Collaboration",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["AI Agent", "设计模式", "Multi-Agent", "CrewAI", "Google ADK"],
+  "tags": [
+    "AI Agent",
+    "设计模式",
+    "Multi-Agent",
+    "CrewAI",
+    "Google ADK"
+  ],
   "reading_minutes": 12,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,11 +47,11 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（拓扑 · CrewAI · ADK · 速览）",
+      "nav_label": "全章深度拆解（协作形态 · 拓扑 · 选型 · 速览）",
       "payload": {
         "items": [
           {
-            "title": "7.1 六种协作形式与七大真实业务用例",
+            "title": "1. 六种协作形式与七大真实业务用例",
             "summary": "多智能体系统由三大基石构成：清晰界定的角色与职责、标准化信息交换通道、以及指导协作的任务流/交互协议。其核心收益是模块化、可扩展性与容错性（单点故障不致全局瘫痪）。",
             "points": [
               "顺序交接（Sequential Handoffs）：前序智能体完成后将输出交给下一棒（如客服一线升级至计费/技术专家）",
@@ -57,38 +63,67 @@
             ]
           },
           {
-            "title": "7.2 六种通信拓扑模型横向对比（Single → Custom）",
+            "title": "2. 六种通信拓扑模型横向对比（Single → Custom）",
             "summary": "选择合适的通信与相互关系模型是多智能体架构最关键的设计决策，需在任务复杂度、自主程度、鲁棒性与通信开销之间权衡。",
             "table": {
-              "headers": ["拓扑模型", "交互机制", "核心优势", "主要挑战 / 适用边界"],
+              "headers": [
+                "拓扑模型",
+                "交互机制",
+                "核心优势",
+                "主要挑战 / 适用边界"
+              ],
               "rows": [
-                ["1. Single Agent", "独立自治，无外部智能体通信", "实现与管理最简单", "能力受限于单体技能与工具上限"],
-                ["2. Network (P2P)", "去中心化点对点直接共享信息与任务", "高弹性，单点故障不瘫痪全局", "大规模非结构化网络下通信开销大、决策难一致"],
-                ["3. Supervisor", "中心监督者负责分配、协调与冲突解决", "权限清晰，易于集中管理控制", "存在单点故障，任务量大时监督者易成瓶颈"],
-                ["4. Supervisor as a Tool", "监督者提供分析/资源/工具指导，不强行发号施令", "复用高层能力同时保留下属自主权", "需要清晰的接口边界避免职责模糊"],
-                ["5. Hierarchical", "多层监督者逐级管理底层操作智能体", "高度可扩展，适合可逐层拆解的复杂问题", "层级过深会增加延迟与上下文传递损耗"],
-                ["6. Custom", "结合上述模型的混合架构或全新协议", "极致灵活，可针对特定性能指标定制", "需要深厚的协议、协调与涌现行为设计功底"]
+                [
+                  "1. Single Agent",
+                  "独立自治，无外部智能体通信",
+                  "实现与管理最简单",
+                  "能力受限于单体技能与工具上限"
+                ],
+                [
+                  "2. Network (P2P)",
+                  "去中心化点对点直接共享信息与任务",
+                  "高弹性，单点故障不瘫痪全局",
+                  "大规模非结构化网络下通信开销大、决策难一致"
+                ],
+                [
+                  "3. Supervisor",
+                  "中心监督者负责分配、协调与冲突解决",
+                  "权限清晰，易于集中管理控制",
+                  "存在单点故障，任务量大时监督者易成瓶颈"
+                ],
+                [
+                  "4. Supervisor as a Tool",
+                  "监督者提供分析/资源/工具指导，不强行发号施令",
+                  "复用高层能力同时保留下属自主权",
+                  "需要清晰的接口边界避免职责模糊"
+                ],
+                [
+                  "5. Hierarchical",
+                  "多层监督者逐级管理底层操作智能体",
+                  "高度可扩展，适合可逐层拆解的复杂问题",
+                  "层级过深会增加延迟与上下文传递损耗"
+                ],
+                [
+                  "6. Custom",
+                  "结合上述模型的混合架构或全新协议",
+                  "极致灵活，可针对特定性能指标定制",
+                  "需要深厚的协议、协调与涌现行为设计功底"
+                ]
               ]
             }
           },
           {
-            "title": "7.3 实战代码（一）：CrewAI 双角色顺序协作团队",
-            "summary": "原书用 CrewAI 演示“高级研究分析师 + 技术内容作家”的经典双人协作流：通过 `context=[research_task]` 显式建立任务数据依赖，以 `Process.sequential` 顺序驱动 `gemini-2.0-flash` 生成博客文章。",
-            "code": "from crewai import Agent, Task, Crew, Process\nfrom langchain_google_genai import ChatGoogleGenerativeAI\n\nllm = ChatGoogleGenerativeAI(model=\"gemini-2.0-flash\")\n\nresearcher = Agent(\n    role=\"Senior Research Analyst\",\n    goal=\"Find and summarize the latest trends in AI.\",\n    backstory=\"Experienced analyst with a knack for synthesizing key trends.\",\n    verbose=True, allow_delegation=False,\n)\nwriter = Agent(\n    role=\"Technical Content Writer\",\n    goal=\"Write a clear and engaging blog post based on research findings.\",\n    backstory=\"Skilled writer translating complex tech topics into accessible prose.\",\n    verbose=True, allow_delegation=False,\n)\n\nresearch_task = Task(\n    description=\"Research the top 3 emerging trends in AI in 2024-2025.\",\n    expected_output=\"A detailed summary of the top 3 AI trends with sources.\",\n    agent=researcher,\n)\nwriting_task = Task(\n    description=\"Write a 500-word blog post based on the research findings.\",\n    expected_output=\"A complete 500-word blog post about the latest AI trends.\",\n    agent=writer,\n    context=[research_task],  # 显式声明依赖前序任务输出\n)\n\nblog_creation_crew = Crew(\n    agents=[researcher, writer],\n    tasks=[research_task, writing_task],\n    process=Process.sequential,\n    llm=llm,\n    verbose=2,\n)\nresult = blog_creation_crew.kickoff()",
-            "tip": "在 CrewAI 中，如果只写顺序 `tasks` 列表而漏掉 `context=[research_task]`，下游任务在复杂链条中容易丢失精确的前序依赖上下文；显式绑定 `context` 是工程最佳实践。"
-          },
-          {
-            "title": "7.4 实战代码（二）：Google ADK 五大编排原语精粹",
-            "summary": "原书用 5 段递进代码完整展示了 Google ADK 如何工程化落地多智能体：层次委派（`LlmAgent` + 自定义 `BaseAgent`）、条件循环（`LoopAgent`）、线性管道（`SequentialAgent`）、并发采集（`ParallelAgent`）与智能体工具化（`AgentTool`）。",
-            "code": "from typing import AsyncGenerator\nfrom google.adk.agents import (\n    LlmAgent, BaseAgent, LoopAgent, SequentialAgent, ParallelAgent, Agent\n)\nfrom google.adk.events import Event, EventActions\nfrom google.adk.agents.invocation_context import InvocationContext\nfrom google.adk.tools import agent_tool\n\n# 1. 自定义非 LLM 智能体（继承 BaseAgent）与层次委派（sub_agents）\nclass ConditionChecker(BaseAgent):\n    name: str = \"ConditionChecker\"\n    async def _run_async_impl(self, context: InvocationContext) -> AsyncGenerator[Event, None]:\n        if context.session.state.get(\"status\") == \"completed\":\n            yield Event(author=self.name, actions=EventActions(escalate=True))  # 触发终止循环\n        else:\n            yield Event(author=self.name, content=\"Continue loop.\")\n\n# 2. LoopAgent：迭代执行直到 ConditionChecker escalate 或达 max_iterations\npoller = LoopAgent(name=\"StatusPoller\", max_iterations=10, sub_agents=[process_step, ConditionChecker()])\n\n# 3. SequentialAgent：通过 output_key 自动写入 session.state 实现接力\nstep1 = Agent(name=\"Step1_Fetch\", output_key=\"data\")\nstep2 = Agent(name=\"Step2_Process\", instruction=\"Analyze state['data'] and summarize.\")\npipeline = SequentialAgent(name=\"MyPipeline\", sub_agents=[step1, step2])\n\n# 4. ParallelAgent：并发运行多个采集智能体，结果汇聚到 session.state\ndata_gatherer = ParallelAgent(name=\"data_gatherer\", sub_agents=[weather_fetcher, news_fetcher])\n\n# 5. Agent as a Tool：用 AgentTool 包装专家智能体，供父级 LlmAgent 像调用函数一样触发\nimage_tool = agent_tool.AgentTool(\n    agent=image_generator_agent,\n    description=\"Use this tool to generate an image from a descriptive prompt.\",\n)\nartist_agent = LlmAgent(name=\"Artist\", model=\"gemini-2.0-flash\", tools=[image_tool])",
+            "title": "3. CrewAI 与 Google ADK 编排机制核心要点",
+            "summary": "在工程落地时，CrewAI 强于角色化任务流水线，而 Google ADK 提供覆盖层次委派、条件循环、状态接力、并发采集与智能体工具化的完整原语体系。",
             "points": [
-              "父子关系自动绑定：在 `LlmAgent(sub_agents=[greeter, task_doer])` 初始化后，ADK 自动建立 `greeter.parent_agent == coordinator` 关系",
+              "CrewAI 依赖传递：如果只写顺序 `tasks` 列表而漏掉 `context=[research_task]`，下游任务在复杂链条中容易丢失精确的前序依赖上下文；显式绑定 `context` 是工程最佳实践",
+              "ADK 父子关系自动绑定：在 `LlmAgent(sub_agents=[greeter, task_doer])` 初始化后，ADK 自动建立 `greeter.parent_agent == coordinator` 关系",
               "混合确定性与智能体：无需 LLM 的状态检查或确定性任务可直接继承 `BaseAgent` 重写 `_run_async_impl`，零 Token 消耗",
               "`AgentTool` vs `sub_agents`：委托整个对话控制权给子智能体用 `sub_agents`；父智能体只需把子智能体当成黑盒能力调用并拿回结果（如生图）则用 `AgentTool`"
             ]
           },
           {
-            "title": "7.5 At a Glance 架构法则、工程坑与原书参考文献",
+            "title": "4. At a Glance 架构法则、工程坑与原书参考文献",
             "summary": "总结多智能体协作的适用边界、关键工程陷阱以及原书推荐的综述与实践参考资料。",
             "points": [
               "What（问题背景）：单体 LLM 智能体面对跨领域复杂任务时缺乏多样化专业技能与工具隔离能力，易形成性能与扩展瓶颈",
@@ -113,58 +148,207 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（CrewAI vs Google ADK）",
+      "payload": {
+        "summary": "对比 CrewAI 角色化顺序团队与 Google ADK 五大编排原语（层次委派、条件循环、顺序接力、并发采集、AgentTool）：切换标签并点击步骤定位关键实现行。",
+        "tabs": [
+          {
+            "id": "crewai",
+            "label": "CrewAI · 双角色顺序团队",
+            "language": "python",
+            "code": "from crewai import Agent, Task, Crew, Process\nfrom langchain_google_genai import ChatGoogleGenerativeAI\n\nllm = ChatGoogleGenerativeAI(model=\"gemini-2.0-flash\")\n\nresearcher = Agent(\n    role=\"Senior Research Analyst\",\n    goal=\"Find and summarize the latest trends in AI.\",\n    backstory=\"Experienced analyst with a knack for synthesizing key trends.\",\n    verbose=True, allow_delegation=False,\n)\nwriter = Agent(\n    role=\"Technical Content Writer\",\n    goal=\"Write a clear and engaging blog post based on research findings.\",\n    backstory=\"Skilled writer translating complex tech topics into accessible prose.\",\n    verbose=True, allow_delegation=False,\n)\n\nresearch_task = Task(\n    description=\"Research the top 3 emerging trends in AI in 2024-2025.\",\n    expected_output=\"A detailed summary of the top 3 AI trends with sources.\",\n    agent=researcher,\n)\nwriting_task = Task(\n    description=\"Write a 500-word blog post based on the research findings.\",\n    expected_output=\"A complete 500-word blog post about the latest AI trends.\",\n    agent=writer,\n    context=[research_task],  # 显式声明依赖前序任务输出\n)\n\nblog_creation_crew = Crew(\n    agents=[researcher, writer],\n    tasks=[research_task, writing_task],\n    process=Process.sequential,\n    llm=llm,\n    verbose=2,\n)\nresult = blog_creation_crew.kickoff()",
+            "steps": [
+              {
+                "title": "Step 1 · 界定专精角色与职责边界",
+                "lines": [
+                  6,
+                  17
+                ],
+                "note": "为研究员与技术作家分别设定 role、goal 与 backstory，并设 allow_delegation=False，防止角色越权或陷入互相踢皮球。"
+              },
+              {
+                "title": "Step 2 · 显式绑定前序任务上下文",
+                "lines": [
+                  19,
+                  29
+                ],
+                "note": "工程避坑：在 writing_task 中显式声明 context=[research_task]，避免复杂任务链仅靠默认顺序传递时丢失精确的前序依赖数据。"
+              },
+              {
+                "title": "Step 3 · 顺序编排并启动 Crew",
+                "lines": [
+                  31,
+                  38
+                ],
+                "note": "通过 Process.sequential 串联任务流并统一注入 Gemini 2.0 Flash 模型，调用 kickoff() 驱动端到端协作产出博客文章。"
+              }
+            ]
+          },
+          {
+            "id": "adk",
+            "label": "Google ADK · 五大编排原语",
+            "language": "python",
+            "code": "from typing import AsyncGenerator\nfrom google.adk.agents import (\n    LlmAgent, BaseAgent, LoopAgent, SequentialAgent, ParallelAgent, Agent\n)\nfrom google.adk.events import Event, EventActions\nfrom google.adk.agents.invocation_context import InvocationContext\nfrom google.adk.tools import agent_tool\n\n# 1. 自定义非 LLM 智能体（继承 BaseAgent）与层次委派（sub_agents）\nclass ConditionChecker(BaseAgent):\n    name: str = \"ConditionChecker\"\n    async def _run_async_impl(self, context: InvocationContext) -> AsyncGenerator[Event, None]:\n        if context.session.state.get(\"status\") == \"completed\":\n            yield Event(author=self.name, actions=EventActions(escalate=True))  # 触发终止循环\n        else:\n            yield Event(author=self.name, content=\"Continue loop.\")\n\n# 2. LoopAgent：迭代执行直到 ConditionChecker escalate 或达 max_iterations\npoller = LoopAgent(name=\"StatusPoller\", max_iterations=10, sub_agents=[process_step, ConditionChecker()])\n\n# 3. SequentialAgent：通过 output_key 自动写入 session.state 实现接力\nstep1 = Agent(name=\"Step1_Fetch\", output_key=\"data\")\nstep2 = Agent(name=\"Step2_Process\", instruction=\"Analyze state['data'] and summarize.\")\npipeline = SequentialAgent(name=\"MyPipeline\", sub_agents=[step1, step2])\n\n# 4. ParallelAgent：并发运行多个采集智能体，结果汇聚到 session.state\ndata_gatherer = ParallelAgent(name=\"data_gatherer\", sub_agents=[weather_fetcher, news_fetcher])\n\n# 5. Agent as a Tool：用 AgentTool 包装专家智能体，供父级 LlmAgent 像调用函数一样触发\nimage_tool = agent_tool.AgentTool(\n    agent=image_generator_agent,\n    description=\"Use this tool to generate an image from a descriptive prompt.\",\n)\nartist_agent = LlmAgent(name=\"Artist\", model=\"gemini-2.0-flash\", tools=[image_tool])",
+            "steps": [
+              {
+                "title": "Step 1 · 零 Token 状态检查与 LoopAgent 终止信号",
+                "lines": [
+                  9,
+                  19
+                ],
+                "note": "继承 BaseAgent 重写 _run_async_impl 实现确定性状态检查；满足条件时 yield EventActions(escalate=True) 提前退出 LoopAgent，同时保留 max_iterations=10 防死循环。"
+              },
+              {
+                "title": "Step 2 · 顺序状态接力与并发汇聚",
+                "lines": [
+                  21,
+                  27
+                ],
+                "note": "SequentialAgent 通过 output_key 将前序结果写入 session.state 供下游读取；ParallelAgent 并发执行独立采集节点并汇聚状态。"
+              },
+              {
+                "title": "Step 3 · AgentTool 黑盒能力封装",
+                "lines": [
+                  29,
+                  34
+                ],
+                "note": "与 sub_agents 移交整个对话控制权不同，AgentTool 将专家智能体封装为普通工具，由父级 LlmAgent 自主构思参数并取回结果继续推理。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "架构选型",
+            "front": "在多智能体协作中，“控制权移交式委派（Handoff）”与“将专家智能体封装为工具（Agent-as-a-Tool）”何时各取所长？",
+            "back": "需要把整个对话或子流程控制权完全移交给领域专家继续交互时，用控制权移交式委派；主智能体只需把专家当成黑盒能力按需调用、拿回结果后继续自身推理编排（如调用生图或查数专家）时，用 Agent-as-a-Tool。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "工程避坑",
+            "front": "在多智能体迭代循环（如轮询监控或反复修订）中，如何同时保证循环优雅收敛又绝不发生死循环？",
+            "back": "双保险机制：1) 引入轻量确定性的条件检查节点，一旦共享状态满足达标条件即发出显式终止信号提前退出；2) 必须配置最大迭代轮次或预算硬上限作为兜底防线。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "易混淆",
+            "front": "Supervisor 模型与 Supervisor as a Tool 模型的核心权衡差异是什么？",
+            "back": "Supervisor 作为中心枢纽强控任务分配与冲突解决，权限清晰但易成单点故障与吞吐瓶颈；Supervisor as a Tool 则只提供分析、资源或工具指导而不强行发号施令，在复用高层能力的同时保留下属自主权。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "核心机制",
+            "front": "为什么原书在代码生成、合规审计和研究写作中特别强调 Critic-Reviewer（批评者-审查者）协作模式？",
+            "back": "由独立审查智能体从逻辑正确性、安全性、合规与道德对齐维度严审初稿并驱动修订，能打破单体生成的盲区，显著降低幻觉并提升输出质量与合规性。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Google ADK 中，`LoopAgent` 内部的自定义检查智能体 `ConditionChecker` 如何优雅地通知循环提前终止？",
+            "kind": "concept",
+            "question": "在多智能体协作架构中，对比“控制权移交式委派（Handoff）”与“将专家智能体封装为工具（Agent-as-a-Tool）”，以下哪项适用场景判断最准确？",
             "options": [
-              "A. 在 `_run_async_impl` 中直接调用 `sys.exit(0)` 退出进程",
-              "B. 检查 `context.session.state` 满足条件后，yield 一个带有 `EventActions(escalate=True)` 的 `Event`",
-              "C. 修改 `LoopAgent.max_iterations = 0`",
-              "D. 抛出 `RuntimeError` 让 Runner 捕获"
+              "A. 控制权移交适合主智能体仅需调用一次专家能力后继续主导对话；封装为工具则适合将后续全部用户交互永久转交专家",
+              "B. 控制权移交适合将整段子流程或后续对话完全交给专业子智能体接管；封装为工具适合主智能体把专家作为黑盒能力按需调用、拿回结果后继续统筹编排",
+              "C. 两者完全等价，均要求所有专家智能体共享同一套底层大模型与提示词模板"
             ],
             "answer_index": 1,
-            "explanation": "Google ADK 的 `LoopAgent` 通过监听子智能体返回的 `Event(actions=EventActions(escalate=True))` 信号来终止迭代，同时以 `max_iterations` 作为兜底上限。"
+            "explanation": "控制权移交（Handoff）转移了对话与流程主导权；Agent-as-a-Tool 则保持主智能体的中心编排地位，仅按需消费专家产出。"
           },
           {
             "id": "q2",
-            "question": "对比“Supervisor”模型与“Network（P2P）”模型，以下哪项关于二者优缺点的描述是正确的？",
+            "kind": "concept",
+            "question": "对比“Supervisor”模型与“Network（P2P）”通信拓扑，以下哪项架构权衡判断最准确？",
             "options": [
-              "A. Supervisor 无单点故障，而 Network 存在严重中心节点瓶颈",
-              "B. Supervisor 权限与协调清晰但易成单点故障与瓶颈；Network 抗单点故障弹性高，但大规模下通信开销大且难以维持全局决策一致",
-              "C. Network 只能用于单个智能体场景",
-              "D. Supervisor 不能用于任务分配与冲突解决"
+              "A. Supervisor 权限与协调清晰但易成单点故障与吞吐瓶颈；Network 抗单点故障弹性高，但大规模下通信开销大且难以维持全局决策一致",
+              "B. Supervisor 适合跨组织去中心化自治，而 Network 只能用于两个智能体的线性交接",
+              "C. Network 通过中心协调器消除通信开销，而 Supervisor 需要所有节点两两广播状态"
             ],
-            "answer_index": 1,
-            "explanation": "中心化 Supervisor 简化了管理但引入单点故障和吞吐瓶颈；去中心化 Network 提升了局部容错弹性，但通信与一致性治理难度随规模陡增。"
+            "answer_index": 0,
+            "explanation": "中心化 Supervisor 简化了管理但引入单点故障和吞吐瓶颈；去中心化 Network 提升了局部容错弹性，但大规模非结构化网络的通信开销与一致性治理难度陡增。"
           },
           {
             "id": "q3",
-            "question": "在 Google ADK 中，什么时候应该使用 `AgentTool`（Agent as a Tool）而不是单纯的 `SequentialAgent`？",
-            "options": [
-              "A. 当父级协调智能体需要自主推理构造参数、按需把另一个专家智能体当作“函数工具”调用并取回结果继续推理时",
-              "B. 当只需要两个步骤按固定顺序 A → B 执行时",
-              "C. 当需要并发抓取天气和新闻两个独立数据源时",
-              "D. 当智能体不需要任何大模型参与时"
+            "kind": "scenario",
+            "title": "跨部门金融研报自动化系统",
+            "context": "团队要搭建投研报告生成系统：需同时拉取实时行情、舆情情绪与财报数据，整合撰写研报初稿，并在发布前严格校验合规条款与数据引用准确性。",
+            "constraints": [
+              "三路数据互不依赖",
+              "需严格合规降幻觉",
+              "多阶段混合编排"
             ],
-            "answer_index": 0,
-            "explanation": "`AgentTool` 将下层专家智能体封装为标准工具供上层 `LlmAgent` 动态调用（如 Artist 构思 Prompt 后调用 ImageGen 工具）；固定线性流程用 `SequentialAgent`，并发采集用 `ParallelAgent`。"
+            "question": "最合理的组合编排架构是哪一项？",
+            "options": [
+              "A. 全部放进单条顺序流水线，串行拉取三路数据并直接输出最终研报",
+              "B. 用单个全能智能体挂载行情、舆情、财报和合规校验全部工具，靠一段长 Prompt 一次性完成",
+              "C. 外层顺序管道串联三阶段：阶段 1 并行扇出采集三路数据写入共享状态，阶段 2 撰写初稿，阶段 3 引入独立 Critic-Reviewer 循环审查闭环并设轮次上限"
+            ],
+            "answer_index": 2,
+            "explanation": "混合编排发挥各模式所长：独立数据采集并行提速，关键合规输出通过 Critic-Reviewer 循环审查闭环显著降幻觉。",
+            "option_feedbacks": [
+              {
+                "verdict": "acceptable",
+                "detail": "状态接力清晰且能跑通，但三路互不依赖的数据串行拉取白白浪费延迟，且缺少独立的合规审查与修订闭环。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "单体挂载过多工具会导致工具选择准确率下降，且同一模型自写自审难以拦截数据幻觉与合规漏洞。"
+              },
+              {
+                "verdict": "best",
+                "detail": "精准匹配多智能体组合范式：并行采集缩短延迟，顺序管道稳定接力状态，Critic-Reviewer 闭环兜底合规与事实准确性。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "在代码生成、合规审计和研究报告撰写场景中，哪种多智能体协作模式最能有效降低幻觉并保证输出符合政策与质量标准？",
-            "options": [
-              "A. 仅使用 Single Agent 单轮生成",
-              "B. Critic-Reviewer（批评者-审查者）模式：由独立审查智能体从正确性、安全性、合规性维度评估初稿并驱动修订",
-              "C. Parallel Processing 并发生成 5 份后随机挑一份",
-              "D. 关闭所有智能体间的通信渠道"
+            "kind": "scenario",
+            "title": "大型企业客服中台监督者过载",
+            "context": "公司用单层 Supervisor 路由 25 个垂直业务子智能体（计费、物流、风控、VIP 权益等），上线后发现中心 Supervisor Prompt 膨胀严重、响应延迟飙升且单点故障会拖垮全局。",
+            "constraints": [
+              "25 个垂直子智能体",
+              "中心节点延迟飙升",
+              "可按业务域自然分组"
             ],
-            "answer_index": 1,
-            "explanation": "原书特别强调 Critic-Reviewer 模式通过独立审查组评估政策、安全、逻辑与道德一致性并反馈修订，能显著降低幻觉与错误率。"
+            "question": "最稳妥的拓扑重构方案是什么？",
+            "options": [
+              "A. 重构为 Hierarchical（分层监督）拓扑：顶层路由按业务大域分发至二级领域监督者，再由二级监督者管理各自 4~5 个专精操作智能体",
+              "B. 直接改为完全无结构的 Network（P2P）拓扑，让 25 个智能体自由点对点广播抢单",
+              "C. 把 25 个子智能体合并回 1 个超大上下文的 Single Agent 消除通信"
+            ],
+            "answer_index": 0,
+            "explanation": "当任务可逐层拆解且单层 Supervisor 出现吞吐与上下文瓶颈时，Hierarchical 多层监督是原书推荐的可扩展演进方向。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "按业务域分层隔离了每层监督者的工具与路由复杂度，既保留了清晰的控制边界，又解决了单层中心节点的吞吐与 Prompt 膨胀瓶颈。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "25 个节点在无结构 P2P 网络中会产生极高的通信开销，且客服场景极难保证全局路由一致性与 SLA 可控性。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "退回 Single Agent 无法解决多领域技能隔离和工具集过载问题，反而会加剧幻觉与维护难度。"
+              }
+            ]
           }
         ]
       }

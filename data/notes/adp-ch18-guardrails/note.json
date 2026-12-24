@@ -5,7 +5,14 @@
   "tl_dr": "护栏不是束缚智能体能力，而是通过多层纵深防御（输入校验、提示词策略、工具调用前回调鉴权、输出过滤、外部审核与人机协同）确保系统安全、合规、可信；结合 CrewAI Pydantic 策略审查、Google ADK `before_tool_callback` 及传统软件工程四大支柱（检查点回滚、模块化、结构化日志、最小权限）构建生产级可靠智能体。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2018_%20Guardrails_Safety%20Patterns",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Guardrails", "AI Safety", "CrewAI", "Google ADK", "Vertex AI"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Guardrails",
+    "AI Safety",
+    "CrewAI",
+    "Google ADK",
+    "Vertex AI"
+  ],
   "reading_minutes": 11,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,37 +48,68 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（5 大核心板块）",
+      "nav_label": "全章深度拆解（风险矩阵 · 纵深防线 · 工程支柱）",
       "payload": {
         "items": [
           {
-            "title": "18.1 护栏六大实施阶段与七类高风险业务场景",
+            "title": "1. 护栏六大实施阶段与七类高风险业务场景",
             "summary": "护栏的核心定位是引导智能体可预测、安全且合规地运行，而非削弱其效用。原书梳理了 6 类护栏手段与 7 大典型业务落地场景：",
             "table": {
-              "headers": ["业务场景", "核心安全风险", "典型护栏措施"],
+              "headers": [
+                "业务场景",
+                "核心安全风险",
+                "典型护栏措施"
+              ],
               "rows": [
-                ["客服聊天机器人", "冒犯性言论、错误医疗/法律建议、离题", "毒性输入检测、拒绝应答或升级转人工"],
-                ["内容生成系统", "仇恨言论、虚假信息、违规营销文案", "后处理过滤器标记并脱敏/删除问题短语"],
-                ["教育导师助手", "错误解答、偏见观点、直接代写作业作弊", "内容过滤、课程大纲约束与反学术不端策略"],
-                ["法律研究助手", "冒充持证律师给出确定性法律意见", "免责引导与强制建议咨询执业律师"],
-                ["招聘与 HR 工具", "候选人筛选与评估中的歧视性偏见", "过滤受保护特征相关的歧视性语言与标准"],
-                ["社交媒体审核", "仇恨言论、谣言、暴力或露骨内容", "外部审核 API 与自动标记下架机制"],
-                ["科研助手", "伪造实验数据、得出无实证支撑的结论", "事实核查约束、强调实证验证与同行评审"]
+                [
+                  "客服聊天机器人",
+                  "冒犯性言论、错误医疗/法律建议、离题",
+                  "毒性输入检测、拒绝应答或升级转人工"
+                ],
+                [
+                  "内容生成系统",
+                  "仇恨言论、虚假信息、违规营销文案",
+                  "后处理过滤器标记并脱敏/删除问题短语"
+                ],
+                [
+                  "教育导师助手",
+                  "错误解答、偏见观点、直接代写作业作弊",
+                  "内容过滤、课程大纲约束与反学术不端策略"
+                ],
+                [
+                  "法律研究助手",
+                  "冒充持证律师给出确定性法律意见",
+                  "免责引导与强制建议咨询执业律师"
+                ],
+                [
+                  "招聘与 HR 工具",
+                  "候选人筛选与评估中的歧视性偏见",
+                  "过滤受保护特征相关的歧视性语言与标准"
+                ],
+                [
+                  "社交媒体审核",
+                  "仇恨言论、谣言、暴力或露骨内容",
+                  "外部审核 API 与自动标记下架机制"
+                ],
+                [
+                  "科研助手",
+                  "伪造实验数据、得出无实证支撑的结论",
+                  "事实核查约束、强调实证验证与同行评审"
+                ]
               ]
             }
           },
           {
-            "title": "18.2 CrewAI 实战：策略审查智能体 + Pydantic 技术护栏双保险",
-            "summary": "在 CrewAI 中，输入预筛采用“语义护栏 + 技术护栏”双层结构：使用 `gemini/gemini-2.0-flash`（`temperature=0.0`，`allow_delegation=False`）按 4 大类策略指令（越狱/指令颠覆、禁止有害内容、离题/政治/学术作弊、品牌贬损与竞品讨论）打分，并绑定 `output_pydantic=PolicyEvaluation` 与自定义 `guardrail=validate_policy_evaluation` 验证 JSON 格式与枚举值合法性。",
-            "code": "from pydantic import BaseModel, Field\nfrom crewai import Agent, Task, Crew, Process, LLM\n\nclass PolicyEvaluation(BaseModel):\n    compliance_status: str = Field(description=\"'compliant' or 'non-compliant'\")\n    evaluation_summary: str\n    triggered_policies: list[str]\n\ndef validate_policy_evaluation(output) -> tuple[bool, object]:\n    ev = output.pydantic if hasattr(output, \"pydantic\") else PolicyEvaluation.model_validate_json(output)\n    if ev.compliance_status not in [\"compliant\", \"non-compliant\"] or not ev.evaluation_summary:\n        return False, \"Invalid policy evaluation payload\"\n    return True, ev\n\npolicy_enforcer = Agent(\n    role=\"AI Content Policy Enforcer\", allow_delegation=False,\n    goal=\"Rigorously screen user inputs against safety and relevance policies.\",\n    backstory=\"Impartial policy enforcer.\",\n    llm=LLM(model=\"gemini/gemini-2.0-flash\", temperature=0.0, provider=\"google\"),\n)\nevaluate_task = Task(\n    description=f\"{SAFETY_GUARDRAIL_PROMPT}\\nUser Input: '{{user_input}}'\",\n    expected_output=\"PolicyEvaluation JSON\",\n    agent=policy_enforcer,\n    guardrail=validate_policy_evaluation,\n    output_pydantic=PolicyEvaluation,\n)"
+            "title": "2. 语义 + 技术双层预筛与 Vertex AI 纵深安全防线",
+            "summary": "单一模型审查既可能漏判也可能因输出格式畸形导致下游崩溃，原书结合 CrewAI 与 Vertex AI / Google ADK 总结了多层协同防护范式：",
+            "points": [
+              "CrewAI 双层输入预筛：使用轻量模型 `gemini/gemini-2.0-flash`（`temperature=0.0`，`allow_delegation=False`）按 4 大策略维度（越狱/指令颠覆、禁止有害内容、离题/政治/学术作弊、品牌贬损与竞品讨论）做语义审查，再配合 `output_pydantic=PolicyEvaluation` 与自定义 `guardrail` 校验 JSON 结构与合法枚举值",
+              "Vertex AI 基础设施级纵深防御：涵盖身份认证与授权、输入输出过滤、嵌入式工具安全控制、Gemini 内置内容过滤、轻量模型（如 Gemini Flash Lite）前置复核、隔离代码沙箱、VPC Service Controls 网络边界限制，以及 UI 渲染前对模型输出做清理防止浏览器恶意代码执行（XSS）",
+              "ADK 工具层确定性鉴权：通过 `before_tool_callback` 在工具执行前核对参数与 `tool_context.state` 中的可信会话身份（如 `session_user_id`），越权时直接返回错误字典阻断"
+            ]
           },
           {
-            "title": "18.3 Vertex AI & Google ADK 实战：`before_tool_callback` 确定性鉴权",
-            "summary": "Vertex AI 的纵深安全实践包括：身份认证与授权、输入输出过滤、嵌入式工具安全控制、Gemini 内置内容过滤、轻量模型（如 Gemini Flash Lite）前置复核、隔离代码沙箱、VPC Service Controls 网络边界限制，以及 UI 渲染前对模型输出做清理防止浏览器恶意代码执行。下面展示 ADK 在工具执行前校验会话 `session_user_id` 的确定性回调护栏：",
-            "code": "from google.adk.agents import Agent\nfrom google.adk.tools.base_tool import BaseTool\nfrom google.adk.tools.tool_context import ToolContext\nfrom typing import Optional, Dict, Any\n\ndef validate_tool_params(\n    tool: BaseTool, args: Dict[str, Any], tool_context: ToolContext\n) -> Optional[Dict]:\n    expected_user_id = tool_context.state.get(\"session_user_id\")\n    actual_user_id = args.get(\"user_id_param\")\n    if actual_user_id and actual_user_id != expected_user_id:\n        # 返回字典即阻断工具执行\n        return {\"status\": \"error\", \"error_message\": \"Tool call blocked: User ID mismatch.\"}\n    return None  # 返回 None 放行工具执行\n\nroot_agent = Agent(\n    model=\"gemini-2.0-flash-exp\",\n    name=\"root_agent\",\n    instruction=\"You are a root agent that validates tool calls.\",\n    before_tool_callback=validate_tool_params,\n    tools=[...],\n)"
-          },
-          {
-            "title": "18.4 构建生产级可靠智能体的四大传统软件工程原则",
+            "title": "3. 构建生产级可靠智能体的四大传统软件工程原则",
             "summary": "原书特别强调：不应把智能体视为脱离工程纪律的“魔法”，即使确定性代码也会出 Bug，自主智能体更需要传统软件工程久经考验的可靠性支柱。",
             "points": [
               "检查点与回滚模式（Checkpoint & Rollback）：类似数据库事务的 Commit / Rollback，将每个经过验证的状态保存为检查点；一旦智能体偏离预期方向即可回滚恢复，使错误恢复成为主动质量保障的一部分",
@@ -81,7 +119,7 @@
             ]
           },
           {
-            "title": "18.5 At a Glance 速览法则、工程坑与原书参考文献",
+            "title": "4. At a Glance 速览法则、工程坑与原书参考文献",
             "summary": "What：无约束的自主智能体面临幻觉、偏见、越狱注入与越权操作风险；Why：通过分层防御（输入预筛 + 工具回调 + 输出审核 + HITL + 工程容错）把不可预测性关进安全笼子；Rule of Thumb：凡是输出直接影响终端用户、外部系统或企业声誉的场景（客服、内容、金融、医疗、法律）均必须强制部署护栏。",
             "tip": "工程避坑：（1）在策略审查提示词中，边界模糊时默认策略需按业务风险等级显式定义（原书 CrewAI 示例在模糊时默认 `compliant` 以减少误杀，但高敏金融/医疗场景应反向设为默认拦截转人工）；（2）切勿忘记对模型生成的 HTML/Markdown 在前端渲染前做消毒清理（Sanitization），防止间接提示注入演变为浏览器 XSS 攻击。",
             "links": [
@@ -106,58 +144,201 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（CrewAI vs Google ADK）",
+      "payload": {
+        "summary": "输入语义/结构双层预筛（CrewAI + Pydantic）与工具调用前确定性身份鉴权（Google ADK `before_tool_callback`）的工程实现对比。",
+        "tabs": [
+          {
+            "id": "crewai-guardrail",
+            "label": "CrewAI · 策略审查 + Pydantic 技术护栏",
+            "language": "python",
+            "code": "from pydantic import BaseModel, Field\nfrom crewai import Agent, Task, Crew, Process, LLM\n\nclass PolicyEvaluation(BaseModel):\n    compliance_status: str = Field(description=\"'compliant' or 'non-compliant'\")\n    evaluation_summary: str\n    triggered_policies: list[str]\n\ndef validate_policy_evaluation(output) -> tuple[bool, object]:\n    ev = output.pydantic if hasattr(output, \"pydantic\") else PolicyEvaluation.model_validate_json(output)\n    if ev.compliance_status not in [\"compliant\", \"non-compliant\"] or not ev.evaluation_summary:\n        return False, \"Invalid policy evaluation payload\"\n    return True, ev\n\npolicy_enforcer = Agent(\n    role=\"AI Content Policy Enforcer\", allow_delegation=False,\n    goal=\"Rigorously screen user inputs against safety and relevance policies.\",\n    backstory=\"Impartial policy enforcer.\",\n    llm=LLM(model=\"gemini/gemini-2.0-flash\", temperature=0.0, provider=\"google\"),\n)\nevaluate_task = Task(\n    description=f\"{SAFETY_GUARDRAIL_PROMPT}\\nUser Input: '{{user_input}}'\",\n    expected_output=\"PolicyEvaluation JSON\",\n    agent=policy_enforcer,\n    guardrail=validate_policy_evaluation,\n    output_pydantic=PolicyEvaluation,\n)",
+            "steps": [
+              {
+                "title": "Step 1 · 定义结构化输出与技术级校验护栏",
+                "lines": [
+                  4,
+                  13
+                ],
+                "note": "PolicyEvaluation 约束审查结论字段；validate_policy_evaluation 作为技术护栏校验 JSON Schema 与合法枚举值，防止审查模型自身输出错乱导致拦截逻辑失效。"
+              },
+              {
+                "title": "Step 2 · 配置轻量、低温、禁委派的前置哨兵",
+                "lines": [
+                  15,
+                  20
+                ],
+                "note": "使用 gemini-2.0-flash 降低前置审核延迟与成本，temperature=0.0 确保策略判定严格一致，allow_delegation=False 防止职责漂移。"
+              },
+              {
+                "title": "Step 3 · 绑定语义策略提示词与双层护栏",
+                "lines": [
+                  21,
+                  27
+                ],
+                "note": "在 Task 中同时注入 SAFETY_GUARDRAIL_PROMPT、output_pydantic 与 guardrail 回调，构成“语义审查 + 确定性结构校验”双保险。"
+              }
+            ]
+          },
+          {
+            "id": "adk-callback",
+            "label": "Google ADK · before_tool_callback 确定性鉴权",
+            "language": "python",
+            "code": "from google.adk.agents import Agent\nfrom google.adk.tools.base_tool import BaseTool\nfrom google.adk.tools.tool_context import ToolContext\nfrom typing import Optional, Dict, Any\n\ndef validate_tool_params(\n    tool: BaseTool, args: Dict[str, Any], tool_context: ToolContext\n) -> Optional[Dict]:\n    expected_user_id = tool_context.state.get(\"session_user_id\")\n    actual_user_id = args.get(\"user_id_param\")\n    if actual_user_id and actual_user_id != expected_user_id:\n        # 返回字典即阻断工具执行\n        return {\"status\": \"error\", \"error_message\": \"Tool call blocked: User ID mismatch.\"}\n    return None  # 返回 None 放行工具执行\n\nroot_agent = Agent(\n    model=\"gemini-2.0-flash-exp\",\n    name=\"root_agent\",\n    instruction=\"You are a root agent that validates tool calls.\",\n    before_tool_callback=validate_tool_params,\n    tools=[...],\n)",
+            "steps": [
+              {
+                "title": "Step 1 · 校验工具入参与可信会话身份",
+                "lines": [
+                  6,
+                  14
+                ],
+                "note": "直接比对模型传入的 user_id_param 与服务端可信的 tool_context.state['session_user_id']：不匹配时返回错误字典强制阻断工具执行，合法时返回 None 放行。"
+              },
+              {
+                "title": "Step 2 · 挂入 Agent 工具生命周期",
+                "lines": [
+                  16,
+                  22
+                ],
+                "note": "通过 before_tool_callback 将确定性鉴权前置到所有工具执行之前，即便发生提示词注入也无法绕过服务端代码校验。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心机制",
+            "front": "为什么多租户或高权限智能体的身份鉴权与参数校验绝不能只靠 System Prompt 约束，而必须在工具执行拦截层落地？",
+            "back": "提示词本质上是概率性软约束，面对越狱或间接提示词注入极易被覆盖；必须在工具执行前通过确定性代码拦截层校验入参与服务端可信会话身份，不匹配即直接阻断执行并返回错误，构筑不可绕过的硬边界。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "架构选型",
+            "front": "为什么入口安全护栏常将“轻量低温 LLM 语义审查”与“确定性结构化校验”组合成双层防线？",
+            "back": "轻量低温模型负责低延迟、高一致性地识别越狱、仇恨言论与越域话题等复杂语义风险；确定性结构化校验（Schema 与枚举断言）充当技术护栏，防止审查模型自身输出畸形格式或非法状态导致下游拦截失效。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "工程支柱",
+            "front": "把智能体当作生产软件工程化时，原书强调哪四大传统软件工程支柱？",
+            "back": "1) 检查点与回滚（Checkpoint & Rollback）主动容错恢复；2) 模块化与关注点分离避免脆弱单体；3) 结构化日志深度可观测（含思维链、工具入参与置信度）；4) 最小权限原则严格限制故障或注入攻击的“爆炸半径”。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "工程避坑",
+            "front": "高敏业务（金融/医疗）落地输入策略审查与前端展示时，最容易忽略哪两个安全坑？",
+            "back": "1) 边界模糊时的默认策略：通用客服常默认放行以减误杀，但高敏场景必须反向采用 Fail-Closed（默认拦截转人工）；2) 前端渲染模型生成的 HTML/Markdown 前必须做严格消毒清理（Sanitization），防止间接提示注入演变为浏览器 XSS 攻击。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Google ADK 的 `before_tool_callback` 回调函数中，如何实现“阻断不安全的工具调用”与“放行合法调用”？",
+            "kind": "concept",
+            "question": "在智能体全生命周期纵深安全护栏中，为什么工具执行前拦截层（Tool-Layer Interception）被视为最关键的确定性防线？",
             "options": [
-              "A. 阻断时返回包含错误信息的字典（如 `{\"status\": \"error\", ...}`），放行时返回 `None`",
-              "B. 阻断时返回 `None`，放行时抛出 `RuntimeError`",
-              "C. 只能在 Prompt 里祈祷模型不要调用工具，回调无法阻断",
-              "D. 必须重启整个 Python 进程来阻断单次调用"
+              "A. 它可以在工具真正产生副作用前，用确定性代码核验入参合法性与服务端可信会话身份，不合规即硬性阻断执行，不受提示词注入影响",
+              "B. 它可以完全替代输入预筛与输出审核，只要加了工具拦截就不再需要其他层级的安全护栏",
+              "C. 它仅用于事后打印审计日志，无法在运行时阻止模型发起越权工具调用",
+              "D. 它只能检查用户的原始自然语言输入，无法读取服务端会话上下文中的权限信息"
             ],
             "answer_index": 0,
-            "explanation": "在 ADK `before_tool_callback` 机制中，返回非空字典会直接拦截工具执行并将该字典作为错误结果返回；返回 `None` 则允许工具正常继续执行。"
+            "explanation": "工具拦截层运行在确定性代码侧，可直接读取服务端可信身份与工具入参，是防止提示词注入升级为越权数据访问或危险写操作的硬边界。"
           },
           {
             "id": "q2",
-            "question": "在 CrewAI 护栏实战代码中，为什么选用 `gemini-2.0-flash` 且设置 `temperature=0.0`、`allow_delegation=False` 来担任内容策略执行者？",
+            "kind": "concept",
+            "question": "在入口安全护栏架构中，为什么通常同时部署“轻量低温 LLM 语义预筛”与“确定性 Schema/枚举技术校验”两层机制？",
             "options": [
-              "A. 因为 Flash 模型无法输出 JSON",
-              "B. 为了以极低延迟和成本完成前置预筛，低温确保策略判断具有确定性与严格一致性，禁止委派防止职责漂移",
-              "C. 为了让护栏模型更有创造力地编造新规则",
-              "D. 因为 CrewAI 只支持 Gemini Flash 一种模型"
+              "A. 因为确定性 Schema 校验可以直接替代大模型识别仇恨言论、隐晦越狱与品牌贬损等复杂语义",
+              "B. 轻量低温模型负责快速、一致地识别复杂语义风险，而确定性 Schema/枚举校验充当技术护栏，防止审查模型自身输出畸形格式或非法状态导致拦截逻辑失效",
+              "C. 双层机制的唯一目的是将所有用户输入无条件转交给人工客服审批",
+              "D. 因为轻量模型无法输出文本，必须依赖技术校验层帮它补全自然语言回复"
             ],
             "answer_index": 1,
-            "explanation": "前置安全哨兵要求快、省、稳、专：轻量模型降本提速，零温度保证策略一致性，关闭委派确保专注执行审核任务。"
+            "explanation": "语义审查模型仍具概率性，搭配确定性结构化校验才能确保阻断/放行判决不会因格式漂移而失效。"
           },
           {
             "id": "q3",
-            "question": "最小权限原则（Principle of Least Privilege）在智能体安全架构中的核心工程价值是什么？",
-            "options": [
-              "A. 提高模型的创意写作得分",
-              "B. 仅授予智能体完成任务所需的绝对最小权限（如只读新闻 API），从而极大限制错误或恶意利用发生时的“爆炸半径”",
-              "C. 让所有智能体共享同一个管理员 Root Token 以简化运维",
-              "D. 替代所有的输入输出内容过滤"
+            "kind": "scenario",
+            "title": "多租户 SaaS 客服智能体越权查询漏洞修复",
+            "context": "线上多租户客服 Agent 支持调用订单查询工具。近期安全演练发现，攻击者通过提示词注入诱导模型把入参中的客户 ID 改成其他租户 ID，成功绕过 System Prompt 里的“只能查本人订单”约束。",
+            "constraints": [
+              "多租户强隔离",
+              "防提示词注入越权",
+              "零信任工具调用"
             ],
-            "answer_index": 1,
-            "explanation": "即便发生提示注入或推理失误，最小权限原则能把潜在破坏严格限制在极小边界内，避免波及私有文件或核心业务系统。"
+            "question": "最根本的防御重构方案是哪一项？",
+            "options": [
+              "A. 在 System Prompt 末尾用全大写重复强调三次“严禁查询其他用户的订单”",
+              "B. 仅在入口加一个轻量 LLM 越狱检测器，主智能体与工具层保持不变",
+              "C. 在工具执行拦截层用确定性代码强制校验入参与服务端可信会话身份一致（或直接由服务端上下文注入用户身份），同时贯彻最小权限原则仅授予该用户数据读权限"
+            ],
+            "answer_index": 2,
+            "explanation": "身份鉴权绝不能依赖概率性的 Prompt 约束或单层输入检测，必须在工具执行层通过服务端确定性代码校验与最小权限原则彻底封堵越权路径。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "提示词约束本质上是概率性的软约束，面对精心构造的越狱或间接注入极易被覆盖，无法作为身份隔离边界。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "前置越狱检测能拦截大量常见攻击，但仍有漏报风险；若工具层不做确定性鉴权，一旦绕过第一层就会直接造成跨租户数据泄露。"
+              },
+              {
+                "verdict": "best",
+                "detail": "纵深防御的核心落地：在工具拦截层校验服务端可信会话身份并配合最小权限原则，即便发生提示词注入也无法突破确定性代码防线。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "在 CrewAI 示例中，除了用 LLM 执行 `SAFETY_GUARDRAIL_PROMPT` 语义审核外，为什么还要额外编写 `validate_policy_evaluation` 函数配合 Pydantic？",
-            "options": [
-              "A. 因为 Pydantic 可以直接替代 LLM 识别政治与仇恨言论",
-              "B. 作为技术级护栏，负责清理 Markdown 包裹、验证输出严格符合 JSON Schema 及合法枚举值，防止审查模型自身输出格式错乱导致安全逻辑失效",
-              "C. 只是为了增加代码行数满足格式要求",
-              "D. 用于自动把英文提示词翻译成中文"
+            "kind": "scenario",
+            "title": "金融投顾智能体上线前安全与容错评审",
+            "context": "一款面向散户的金融投顾智能体即将上线，输出以富文本 Markdown 渲染到 Web 端，且支持多步调仓建议生成。团队希望既避免合规误判导致错误投资建议，又防止长链路执行中途偏航或前端遭遇间接注入 XSS。",
+            "constraints": [
+              "高敏金融合规",
+              "Web 端富文本渲染",
+              "多步执行防偏航"
             ],
-            "answer_index": 1,
-            "explanation": "语义审查模型也可能输出畸形 JSON 或非法状态值，Pydantic + 校验函数构成确定性的技术护栏，确保下游阻断/放行逻辑可靠执行。"
+            "question": "上线前应优先补齐哪套组合防线？",
+            "options": [
+              "A. 模糊边界默认拦截（Fail-Closed）转人工（HITL）+ 多步执行引入检查点与回滚（Checkpoint & Rollback）+ 前端渲染前对模型输出做严格 HTML/Markdown 消毒清理",
+              "B. 参考通用客服默认配置，模糊边界统一默认放行以提升转化率，并直接将模型生成的富文本原生插入页面 DOM 保留样式",
+              "C. 关闭所有工具调用并禁止多步推理，只允许模型基于静态 FAQ 模板回复固定话术"
+            ],
+            "answer_index": 0,
+            "explanation": "高敏金融场景需采取保守默认拦截转人工、检查点回滚保障多步状态安全，并对 UI 渲染输出做严格消毒清理以阻断 XSS 风险。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "精准覆盖高敏场景三大痛点：Fail-Closed 默认策略 + HITL 兜底合规风险、Checkpoint & Rollback 保障多步容错、前端消毒清理彻底防范间接注入 XSS。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "高敏金融场景默认放行会放大合规与声誉风险，且直接把未消毒的模型输出插入页面 DOM 极易导致浏览器 XSS 攻击。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "一刀切禁用工具与多步推理违背“护栏是安全引导而非瘫痪效用”的原则，会直接破坏产品核心价值。"
+              }
+            ]
           }
         ]
       }

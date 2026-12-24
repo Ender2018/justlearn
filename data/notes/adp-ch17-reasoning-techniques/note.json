@@ -5,7 +5,14 @@
   "tl_dr": "高级推理技术通过显式化思考过程并在推理期分配更多“思考预算”（Scaling Inference Law），让智能体突破单次直觉回答的局限：涵盖 CoT、ToT、Self-Correction、PALMs、RLVR、ReAct、多智能体辩论（CoD/GoD）、MASS 自动化三阶段优化及 Deep Research / LangGraph DeepSearch 实战。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2017_%20Reasoning%20Techniques",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Reasoning", "ReAct", "Tree of Thoughts", "LangGraph", "Google ADK"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Reasoning",
+    "ReAct",
+    "Tree of Thoughts",
+    "LangGraph",
+    "Google ADK"
+  ],
   "reading_minutes": 13,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,26 +48,61 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（5 大核心板块）",
+      "nav_label": "全章深度拆解（推理范式 · 群体辩论 · 推理扩展）",
       "payload": {
         "items": [
           {
-            "title": "17.1 核心推理技术全景对比（CoT / ToT / Self-Correction / PALMs / RLVR / ReAct）",
+            "title": "1. 核心推理技术全景对比（CoT / ToT / Self-Correction / PALMs / RLVR / ReAct）",
             "summary": "推理技术广泛应用于多跳复杂问答、数学解题、代码调试、战略规划、医疗鉴别诊断与法律论证。不同范式在搜索结构、外部交互与训练机制上各有定位：",
             "table": {
-              "headers": ["推理技术", "核心机制", "关键优势", "典型适用场景"],
+              "headers": [
+                "推理技术",
+                "核心机制",
+                "关键优势",
+                "典型适用场景"
+              ],
               "rows": [
-                ["Chain-of-Thought (CoT)", "少样本或“逐步思考”引导生成线性中间步骤", "拆解复杂问题、推理透明可审计", "算术、常识推理、信息检索分析"],
-                ["Tree-of-Thought (ToT)", "在中间步骤分支构建思维树，支持评估与回溯", "可探索多条路径并放弃死胡同", "战略规划、多方案博弈与决策"],
-                ["Self-Correction", "按 5 步规范批判初稿（准确性/完整性/语气/冗余）并重写", "将质控直接内嵌进生成流程", "文案精修、代码自检、法律论证一致性"],
-                ["PALMs（程序辅助）", "LLM 生成 Python 等代码并在确定性沙箱执行", "把精确计算与符号逻辑卸载给解释器", "复杂数学计算、数据统计处理"],
-                ["RLVR（可验证奖励强化学习）", "在数学/代码等有确定答案的任务上试错训练动态长 CoT", "按问题难度自适应分配数千 Token 思考轨迹与回溯", "新一代专用推理模型自主解题"],
-                ["ReAct（推理与行动）", "Thought → Action → Observation 交错迭代循环", "结合外部工具与环境实时反馈动态纠偏", "事实核查、API 交互、动态环境导航"]
+                [
+                  "Chain-of-Thought (CoT)",
+                  "少样本或“逐步思考”引导生成线性中间步骤",
+                  "拆解复杂问题、推理透明可审计",
+                  "算术、常识推理、信息检索分析"
+                ],
+                [
+                  "Tree-of-Thought (ToT)",
+                  "在中间步骤分支构建思维树，支持评估与回溯",
+                  "可探索多条路径并放弃死胡同",
+                  "战略规划、多方案博弈与决策"
+                ],
+                [
+                  "Self-Correction",
+                  "按 5 步规范批判初稿（准确性/完整性/语气/冗余）并重写",
+                  "将质控直接内嵌进生成流程",
+                  "文案精修、代码自检、法律论证一致性"
+                ],
+                [
+                  "PALMs（程序辅助）",
+                  "LLM 生成 Python 等代码并在确定性沙箱执行",
+                  "把精确计算与符号逻辑卸载给解释器",
+                  "复杂数学计算、数据统计处理"
+                ],
+                [
+                  "RLVR（可验证奖励强化学习）",
+                  "在数学/代码等有确定答案的任务上试错训练动态长 CoT",
+                  "按问题难度自适应分配数千 Token 思考轨迹与回溯",
+                  "新一代专用推理模型自主解题"
+                ],
+                [
+                  "ReAct（推理与行动）",
+                  "Thought → Action → Observation 交错迭代循环",
+                  "结合外部工具与环境实时反馈动态纠偏",
+                  "事实核查、API 交互、动态环境导航"
+                ]
               ]
             }
           },
           {
-            "title": "17.2 多智能体协同推理：CoD、GoD 与 MASS 三阶段自动化优化",
+            "title": "2. 多智能体协同推理：CoD、GoD 与 MASS 三阶段自动化优化",
             "summary": "当单智能体视角受限时，多智能体协同推理通过群体智慧降低偏见；而 MASS（Multi-Agent System Search）进一步解决了手动设计提示词与交互拓扑搜索空间过大的难题。",
             "points": [
               "CoD（Chain of Debates，微软提出）：多个不同模型像 AI 委员会一样提出方案、互相批评与反驳，充当 AI 同行评审，提升准确性并产出可信审计记录",
@@ -71,7 +113,7 @@
             ]
           },
           {
-            "title": "17.3 推理扩展定律（Scaling Inference Law）与 Deep Research",
+            "title": "3. 推理扩展定律（Scaling Inference Law）与 Deep Research",
             "summary": "区别于关注数据量与训练算力的训练扩展定律，推理扩展定律聚焦推理期的动态权衡：通过增加推理计算（如多样化束搜索、自一致性多候选生成与选择、迭代反思），较小模型也能达到甚至超越更大模型的单次推理表现，从而在模型体积、响应延迟与持续运营成本之间做出更经济的架构决策。",
             "points": [
               "Deep Research（Perplexity / Gemini Deep Research / OpenAI）是推理扩展定律的典型产品化形态：用户赋予几分钟“时间预算”，智能体自主完成 4 步闭环",
@@ -82,12 +124,7 @@
             ]
           },
           {
-            "title": "17.4 实战代码：Google ADK (PALMs) 与 LangGraph DeepSearch 状态图",
-            "summary": "原书展示了两段核心工程代码：在 Google ADK 中通过 `BuiltInCodeExecutor` + `AgentTool` 组合搜索与代码执行子智能体实现 PALMs；在 Google 开源 `gemini-fullstack-langgraph-quickstart` 中用 LangGraph `StateGraph` 编排带反思循环的 DeepSearch（生产部署配合 Redis 实时流式输出与 Postgres 持久化）。",
-            "code": "# 1) Google ADK: PALMs 代码执行 + 搜索多智能体编排\nfrom google.adk.tools import agent_tool, google_search\nfrom google.adk.agents import Agent\nfrom google.adk.code_executors import BuiltInCodeExecutor\n\nsearch_agent = Agent(model=\"gemini-2.0-flash\", name=\"SearchAgent\", tools=[google_search])\ncoding_agent = Agent(model=\"gemini-2.0-flash\", name=\"CodeAgent\", code_executor=[BuiltInCodeExecutor])\nroot_agent = Agent(\n    name=\"RootAgent\", model=\"gemini-2.0-flash\",\n    tools=[agent_tool.AgentTool(agent=search_agent), agent_tool.AgentTool(agent=coding_agent)],\n)\n\n# 2) LangGraph DeepSearch (backend/src/agent/graph.py)\nbuilder = StateGraph(OverallState, config_schema=Configuration)\nbuilder.add_node(\"generate_query\", generate_query)\nbuilder.add_node(\"web_research\", web_research)\nbuilder.add_node(\"reflection\", reflection)\nbuilder.add_node(\"finalize_answer\", finalize_answer)\nbuilder.add_edge(START, \"generate_query\")\nbuilder.add_conditional_edges(\"generate_query\", continue_to_web_research, [\"web_research\"])\nbuilder.add_edge(\"web_research\", \"reflection\")\nbuilder.add_conditional_edges(\"reflection\", evaluate_research, [\"web_research\", \"finalize_answer\"])\nbuilder.add_edge(\"finalize_answer\", END)\ngraph = builder.compile(name=\"pro-search-agent\")"
-          },
-          {
-            "title": "17.5 智能体思考频率调控、At a Glance 与原书参考文献",
+            "title": "4. 智能体思考频率调控、At a Glance 与原书参考文献",
             "summary": "What：复杂多步任务无法靠单次直觉准确求解；Why：综合 CoT/ToT 显式推理、Self-Correction 迭代精修、PALMs 确定性计算与 ReAct 工具交互构建透明可靠的推理闭环；Rule of Thumb：当问题需拆解、多步逻辑、外部检索或“展示推导过程与最终答案同等重要”时启用。",
             "tip": "思考频率应按任务类型动态调节：事实核查等知识密集型任务需将 Thought 与每次 Action 紧密交错；而模拟环境导航等高频动作决策任务应审慎控制思考频率，让智能体自主判断何时需要停下来深度思考，避免无谓延迟与 Token 浪费。",
             "links": [
@@ -122,58 +159,201 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（ADK PALMs vs LangGraph DeepSearch）",
+      "payload": {
+        "summary": "原书展示了两种核心推理工程实现：Google ADK 通过 `BuiltInCodeExecutor` + `AgentTool` 组合搜索与代码执行子智能体落地 PALMs；Google 开源 `gemini-fullstack-langgraph-quickstart` 用 LangGraph `StateGraph` 编排带反思循环的 DeepSearch（生产部署配合 Redis 实时流式输出与 Postgres 持久化）。",
+        "tabs": [
+          {
+            "id": "adk-palms",
+            "label": "Google ADK · PALMs（搜索 + 代码执行）",
+            "language": "python",
+            "code": "from google.adk.tools import agent_tool, google_search\nfrom google.adk.agents import Agent\nfrom google.adk.code_executors import BuiltInCodeExecutor\n\n# 专职搜索子智能体与确定性代码执行子智能体（PALMs）\nsearch_agent = Agent(model=\"gemini-2.0-flash\", name=\"SearchAgent\", tools=[google_search])\ncoding_agent = Agent(model=\"gemini-2.0-flash\", name=\"CodeAgent\", code_executor=[BuiltInCodeExecutor])\n\n# 根智能体通过 AgentTool 将两个子智能体封装为可调用工具\nroot_agent = Agent(\n    name=\"RootAgent\",\n    model=\"gemini-2.0-flash\",\n    tools=[\n        agent_tool.AgentTool(agent=search_agent),\n        agent_tool.AgentTool(agent=coding_agent),\n    ],\n)",
+            "steps": [
+              {
+                "title": "Step 1 · 拆分外部检索与 PALMs 确定性计算",
+                "lines": [
+                  5,
+                  7
+                ],
+                "note": "将事实检索交给 SearchAgent（绑定 google_search），将精确数学与符号计算卸载给挂载 BuiltInCodeExecutor 的 CodeAgent，避免 LLM 直接心算出错。"
+              },
+              {
+                "title": "Step 2 · 通过 AgentTool 组合推理闭环",
+                "lines": [
+                  9,
+                  17
+                ],
+                "note": "RootAgent 把两个专职子智能体包装为标准 AgentTool，在推理过程中按需交替调用外部搜索与代码沙箱。"
+              }
+            ]
+          },
+          {
+            "id": "langgraph-deepsearch",
+            "label": "LangGraph · DeepSearch 反思状态图",
+            "language": "python",
+            "code": "# LangGraph DeepSearch (backend/src/agent/graph.py)\nbuilder = StateGraph(OverallState, config_schema=Configuration)\nbuilder.add_node(\"generate_query\", generate_query)\nbuilder.add_node(\"web_research\", web_research)\nbuilder.add_node(\"reflection\", reflection)\nbuilder.add_node(\"finalize_answer\", finalize_answer)\n\nbuilder.add_edge(START, \"generate_query\")\nbuilder.add_conditional_edges(\"generate_query\", continue_to_web_research, [\"web_research\"])\nbuilder.add_edge(\"web_research\", \"reflection\")\nbuilder.add_conditional_edges(\"reflection\", evaluate_research, [\"web_research\", \"finalize_answer\"])\nbuilder.add_edge(\"finalize_answer\", END)\n\ngraph = builder.compile(name=\"pro-search-agent\")",
+            "steps": [
+              {
+                "title": "Step 1 · 注册 DeepSearch 四大核心节点",
+                "lines": [
+                  2,
+                  6
+                ],
+                "note": "以 OverallState 与 Configuration 定义有状态研究图，分别对应初始多路检索词生成、网页搜索、反思缺口识别与带引用报告综合。"
+              },
+              {
+                "title": "Step 2 · 并发检索与反思入口",
+                "lines": [
+                  8,
+                  10
+                ],
+                "note": "从 START 进入 generate_query 后，经 continue_to_web_research 条件边并行派发多路 web_research，再汇总进入 reflection。"
+              },
+              {
+                "title": "Step 3 · 反思回环与思考预算门禁",
+                "lines": [
+                  11,
+                  14
+                ],
+                "note": "evaluate_research 决定是循环回到 web_research 填补知识缺口，还是在验证充分/达到思考预算上限时进入 finalize_answer 输出终稿（生产环境可配 Redis 流式推送与 Postgres 持久化）。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心机制",
+            "front": "推理扩展定律（Scaling Inference Law）与传统训练扩展定律的本质区别是什么？",
+            "back": "训练扩展定律靠堆叠预训练数据量与模型参数提升能力；推理扩展定律在推理期动态分配更多“思考预算”（多候选采样、自一致性、迭代反思），使较小模型也能超越单次前向推理的更大模型，在体积、延迟与成本间实现更优权衡。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "易混淆",
+            "front": "辩论图（GoD）与辩论链（CoD）相比有何升级？GoD 如何认定最终结论？",
+            "back": "CoD 是线性顺序辩论，GoD 将其升级为含 supports/refutes 边的非线性有向图；GoD 不取最后发言者的观点，而是依托 Ground Truth、搜索佐证（Search Grounding）与多模型共识三重验证，定位全图中最稳健的论点集群。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "架构选型",
+            "front": "MASS 三阶段自动化优化为何必须先做“块级提示词优化”，再做“拓扑搜索”，最后做“工作流级联合优化”？",
+            "back": "若跳过第一阶段直接搜索拓扑，劣质单模块提示词会在组合后产生复合误差导致好拓扑被误杀；先独立提纯单个构建块，再以增量影响加权采样高效找拓扑，最后锁定拓扑全局联合微调建模 Agent 间依赖。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "工程避坑",
+            "front": "为什么不能对所有任务都“每步动作前强行深度思考”？应如何调控思考频率？",
+            "back": "事实核查等知识密集型任务需将 Thought 与每次 Action 紧密交错；但模拟环境导航等高频动作任务若每步都深度思考会引发严重延迟与 Token 浪费，应让智能体按任务复杂度自主判断何时停下来深度思考。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "关于“推理扩展定律（Scaling Inference Law）”，以下哪项理解最准确？",
+            "kind": "concept",
+            "question": "对比 CoT、ToT、PALMs 与 RLVR 四类单智能体推理技术，以下哪项表述最准确？",
             "options": [
-              "A. 只要模型参数越大，单次推理效果就一定优于任何小模型",
-              "B. 它主要研究模型预训练阶段如何增加训练数据量与 GPU 集群规模",
-              "C. 在推理阶段为相对较小的模型分配更多“思考预算”（如多候选采样、自一致性或迭代反思），有时可以超越采用简单单次生成的更大模型",
-              "D. 它要求在生产环境中完全禁用所有延迟限制"
+              "A. ToT 在中间推理步骤构建树状分支并支持评估回溯，而 CoT 为线性逐步拆解；PALMs 通过沙箱代码执行卸载精确计算，RLVR 则利用数学/代码可验证奖励训练动态长思考轨迹",
+              "B. PALMs 与 RLVR 都是在推理阶段通过增加少样本 Prompt 示例实现的，不涉及外部解释器或强化学习训练",
+              "C. ToT 仅适用于确定性算术题，而 PALMs 主要用于开放式战略博弈与多方案回溯",
+              "D. CoT、ToT 与 RLVR 均要求在每一步推理后调用外部搜索 API，否则无法生成中间步骤"
             ],
-            "answer_index": 2,
-            "explanation": "推理扩展定律打破“更大即更好”的单一范式，指出推理期计算投入可在模型体积、响应延迟与持续运营成本之间创造更优性价比。"
+            "answer_index": 0,
+            "explanation": "CoT 为线性拆解，ToT 拓展为树状分支与回溯，PALMs 借助代码解释器做确定性符号计算，RLVR 基于可验证奖励训练出按难度自适应的长思考轨迹。"
           },
           {
             "id": "q2",
-            "question": "在辩论图（GoD, Graph of Debates）框架中，系统如何确定最终结论，且何为“得到良好支持（well-supported）”的知识？",
+            "kind": "concept",
+            "question": "在辩论图（GoD, Graph of Debates）框架中，系统如何确定最终结论？",
             "options": [
-              "A. 取辩论链条中最后发言模型的观点作为结论",
-              "B. 在非线性论点关系网中识别最稳健的论点集群，依据包括基本事实（Ground Truth）、搜索佐证（Search Grounding）以及多模型辩论达成的共识",
-              "C. 统计哪个论点使用的 Token 数量最多",
-              "D. 随机抽取一个被反驳次数最少的孤立节点"
+              "A. 按发言顺序取辩论链条中最后一个模型的总结作为最终输出",
+              "B. 在由 supports/refutes 边构成的非线性论点图中，依托 Ground Truth、搜索佐证（Search Grounding）与多模型共识识别最稳健的论点集群",
+              "C. 统计所有模型生成论点的平均余弦相似度，直接返回最接近质心的单句观点",
+              "D. 由单个裁判模型在盲测状态下仅依据论证长度与修辞完整度投票选出唯一胜者"
             ],
             "answer_index": 1,
-            "explanation": "GoD 用 supports/refutes 边构建多线程辩论图，通过三重可验证依据（Ground Truth、搜索佐证、多模型共识）定位最稳健的论点集群。"
+            "explanation": "GoD 用 supports/refutes 边构建多线程辩论图，不依赖线性终点，而是通过三重可验证依据（Ground Truth、搜索佐证、多模型共识）定位最稳健的论点集群。"
           },
           {
             "id": "q3",
-            "question": "MASS（Multi-Agent System Search）框架的三个优化阶段先后顺序是什么，为什么不能跳过第一阶段直接搜索拓扑？",
+            "kind": "scenario",
+            "title": "金融投研多跳分析 Agent 准确性与成本重构",
+            "context": "团队用超大参数模型做单次 CoT 财报多跳计算与行业研究，结果复杂复利/财务比率经常算错、且单次调用成本高昂；业务可接受 20–40 秒异步生成报告，但要求数据零算错且结论附带可溯源引用。",
+            "constraints": [
+              "财务计算零容错",
+              "允许 20-40s 异步预算",
+              "严格控制单次成本"
+            ],
+            "question": "基于推理技术模式，哪种架构重构方案最契合需求？",
             "options": [
-              "A. 拓扑优化 → 块级提示词优化 → 线上监控",
-              "B. 块级提示词优化 → 工作流拓扑优化 → 工作流级联合提示词优化；先优化单模块提示词可避免劣质组件在拓扑组合后产生复合负面影响",
-              "C. 工作流级联合优化 → 随机生成拓扑 → 删除反思节点",
-              "D. 三个阶段顺序任意，互不影响"
+              "A. 继续使用超大参数模型，把提示词从单次 CoT 改为 5 次重复生成后做人工抽检",
+              "B. 采用中等/轻量模型 + PALMs（挂载确定性代码沙箱执行全部财务计算）+ 迭代反思检索闭环（分配有限思考预算持续补齐信息缺口并核验引用）",
+              "C. 全量改用纯 ToT 思维树探索 10 条纯文本推理分支，不接入代码解释器与外部检索"
             ],
             "answer_index": 1,
-            "explanation": "MASS 证明必须先让单个 Agent 构建块具备高质量提示词，再在影响加权空间中搜索有效拓扑，最后全局联合微调建模 Agent 间依赖。"
+            "explanation": "利用推理扩展定律与 PALMs，以较小模型搭配代码沙箱消除数值幻觉，再用反思检索闭环在 20–40s 预算内完成检索与引用溯源，兼顾精度与成本。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "对超大模型重复采样 5 次会让成本暴增，且纯文本心算依然无法从根本上保证复杂财务比率零算错。"
+              },
+              {
+                "verdict": "best",
+                "detail": "精准结合 PALMs（代码卸载精确计算）与推理扩展定律（轻量模型 + 迭代反思检索闭环），充分利用 20–40s 异步预算换取高准确、可溯源与低成本。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "ToT 能提升多方案逻辑探索能力，但脱离代码沙箱仍存在数值计算误差，脱离外部检索也无法提供最新财报引用溯源。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "在 LangGraph DeepSearch 状态图（`graph.py`）中，`reflection` 节点之后通过 `evaluate_research` 条件边可以流向哪两个目标节点？",
-            "options": [
-              "A. `START` 或 `generate_query`",
-              "B. `web_research`（存在知识缺口时继续定向补充检索）或 `finalize_answer`（信息充分时综合带引用报告）",
-              "C. 直接跳到 `END` 并丢弃检索结果",
-              "D. `BuiltInCodeExecutor` 或 `PolicyEnforcer`"
+            "kind": "scenario",
+            "title": "多智能体代码生成流水线自动调优困境",
+            "context": "团队为内部编码评测集（类似 MBPP）搭建了含生成、反思、测试执行、汇总 4 个模块的 Multi-Agent 系统，手动调整拓扑与提示词耗时数周效果仍停滞；现计划引入 MASS 思路进行自动化系统搜索。",
+            "constraints": [
+              "4 类异构智能体模块",
+              "搜索空间庞大",
+              "需避免劣质组件污染拓扑"
             ],
-            "answer_index": 1,
-            "explanation": "`evaluate_research` 决定是循环回到 `web_research` 填补知识缺口，还是进入 `finalize_answer` 输出最终带引用答案。"
+            "question": "落地 MASS 自动化优化时，应遵循哪种执行策略？",
+            "options": [
+              "A. 先随机枚举所有模块连接拓扑跑通全量评测，选出最高分拓扑后再开始打磨各模块提示词",
+              "B. 直接把 4 个模块的提示词和拓扑结构拼接为一个巨型超参空间，用单阶段随机搜索同步优化",
+              "C. 分三阶段推进：先独立完成块级提示词优化，再以相对基线的增量影响加权采样搜索最优工作流拓扑，最后锁定拓扑做工作流级联合提示词微调"
+            ],
+            "answer_index": 2,
+            "explanation": "MASS 三阶段范式先消除劣质单模块的复合误差，再高效收敛拓扑搜索空间，最后建模并优化 Agent 间的协同依赖。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "未优化块级提示词就直接搜索拓扑，劣质组件会在组合中产生复合负面影响，导致本应优秀的工作流拓扑被误判淘汰。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "将提示词与拓扑联合作为单一空间随机搜索会引发组合爆炸，算力开销极高且极难收敛到有效结构。"
+              },
+              {
+                "verdict": "best",
+                "detail": "严格契合 MASS 三阶段法则：块级提纯奠定组件质量基础，影响加权采样高效发现“反思 + 测试校验”等高价值拓扑，最终联合微调打通跨 Agent 协同。"
+              }
+            ]
           }
         ]
       }

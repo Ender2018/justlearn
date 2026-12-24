@@ -5,7 +5,13 @@
   "tl_dr": "并行化模式通过同时执行互不依赖的 LLM 调用、工具查询或子智能体，将总耗时从“各步骤之和”压缩至“最慢单步耗时”，大幅降低外部 I/O 延迟瓶颈；结合 LangChain `RunnableParallel` 与 Google ADK `ParallelAgent` + `SequentialAgent` 扇出扇入编排，实现高效多源收集与严格归因汇总。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%203_%20Parallelization",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Parallelization", "RunnableParallel", "ParallelAgent", "asyncio"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Parallelization",
+    "RunnableParallel",
+    "ParallelAgent",
+    "asyncio"
+  ],
   "reading_minutes": 11,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,7 +47,7 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（原理 · 用例 · LangChain · ADK）",
+      "nav_label": "全章深度拆解（原理 · 用例 · 框架对比 · 工程权衡）",
       "payload": {
         "items": [
           {
@@ -58,30 +64,40 @@
             ]
           },
           {
-            "title": "2. LangChain 实战：`RunnableParallel` + `ainvoke` 并发摘要与综合",
-            "summary": "在 LCEL 中，将多个独立 `Runnable` 放入 `RunnableParallel` 字典即可自动并发执行，配合 `RunnablePassthrough()` 将原始 `topic` 一并透传至下游的 `synthesis_prompt` 完成扇入汇总。",
-            "code": "import asyncio\nfrom langchain_openai import ChatOpenAI\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain_core.output_parsers import StrOutputParser\nfrom langchain_core.runnables import RunnableParallel, RunnablePassthrough\n\nllm = ChatOpenAI(model=\"gpt-4o-mini\", temperature=0.7)\n\nsummarize_chain = ChatPromptTemplate.from_messages([\n    (\"system\", \"Summarize the following topic concisely:\"), (\"user\", \"{topic}\")\n]) | llm | StrOutputParser()\n\nquestions_chain = ChatPromptTemplate.from_messages([\n    (\"system\", \"Generate three interesting questions about the following topic:\"), (\"user\", \"{topic}\")\n]) | llm | StrOutputParser()\n\nterms_chain = ChatPromptTemplate.from_messages([\n    (\"system\", \"Identify 5-10 key terms from the following topic, separated by commas:\"), (\"user\", \"{topic}\")\n]) | llm | StrOutputParser()\n\n# 1. 并行扇出块 + 透传原 topic\nmap_chain = RunnableParallel({\n    \"summary\": summarize_chain,\n    \"questions\": questions_chain,\n    \"key_terms\": terms_chain,\n    \"topic\": RunnablePassthrough(),\n})\n\n# 2. 顺序扇入汇总\nsynthesis_prompt = ChatPromptTemplate.from_messages([\n    (\"system\", \"Summary: {summary}\\nQuestions: {questions}\\nKey Terms: {key_terms}\\nSynthesize a comprehensive answer.\"),\n    (\"user\", \"Original topic: {topic}\")\n])\nfull_parallel_chain = map_chain | synthesis_prompt | llm | StrOutputParser()\n\n# 异步触发全链路并发\nresponse = asyncio.run(full_parallel_chain.ainvoke(\"The history of space exploration\"))"
-          },
-          {
-            "title": "3. Google ADK 实战：`ParallelAgent` + `SequentialAgent` 多研究员管道",
-            "summary": "Google ADK 提供原生编排原语：用 `ParallelAgent` 并发运行 3 个配备 `google_search` 的研究员子智能体，各自通过 `output_key` 写入会话状态；外层 `SequentialAgent` 待全部并发分支结束后，再启动 `MergerAgent` 严格基于状态变量合成带归因的结构化报告。",
-            "code": "from google.adk.agents import LlmAgent, ParallelAgent, SequentialAgent\nfrom google.adk.tools import google_search\n\nGEMINI_MODEL = \"gemini-2.0-flash\"\n\nresearcher_1 = LlmAgent(\n    name=\"RenewableEnergyResearcher\", model=GEMINI_MODEL, tools=[google_search],\n    instruction=\"Research latest advancements in renewable energy. Output *only* a 1-2 sentence summary.\",\n    output_key=\"renewable_energy_result\"\n)\nresearcher_2 = LlmAgent(\n    name=\"EVResearcher\", model=GEMINI_MODEL, tools=[google_search],\n    instruction=\"Research latest EV technology. Output *only* a 1-2 sentence summary.\",\n    output_key=\"ev_technology_result\"\n)\nresearcher_3 = LlmAgent(\n    name=\"CarbonCaptureResearcher\", model=GEMINI_MODEL, tools=[google_search],\n    instruction=\"Research carbon capture methods. Output *only* a 1-2 sentence summary.\",\n    output_key=\"carbon_capture_result\"\n)\n\n# 并发执行所有研究员\nparallel_research_agent = ParallelAgent(\n    name=\"ParallelWebResearchAgent\",\n    sub_agents=[researcher_1, researcher_2, researcher_3]\n)\n\n# 严格基于状态摘要汇总，禁止引入外部知识\nmerger_agent = LlmAgent(\n    name=\"SynthesisAgent\", model=GEMINI_MODEL,\n    instruction=\"Synthesize strictly from {renewable_energy_result}, {ev_technology_result}, {carbon_capture_result}. Do NOT add external facts.\"\n)\n\n# 外层顺序编排：先并发收集，再单点汇总\nroot_agent = SequentialAgent(\n    name=\"ResearchAndSynthesisPipeline\",\n    sub_agents=[parallel_research_agent, merger_agent]\n)"
-          },
-          {
-            "title": "4. 框架并行机制横向对比与工程权衡",
+            "title": "2. 框架并行机制横向对比与工程权衡",
             "summary": "不同框架实现并行化的抽象层次不同，且引入并发必然伴随工程复杂度的上升：",
             "table": {
-              "headers": ["框架", "核心并行原语", "状态/数据汇聚方式", "典型适用场景"],
+              "headers": [
+                "框架",
+                "核心并行原语",
+                "状态/数据汇聚方式",
+                "典型适用场景"
+              ],
               "rows": [
-                ["LangChain (LCEL)", "`RunnableParallel`（字典/列表）+ `ainvoke`", "并行输出自动组装为同名键字典，直接管道输入下游 Prompt", "轻量级多分支 LLM 调用与单次汇总流水线"],
-                ["LangGraph", "图拓扑单节点扇出多条无依赖边", "通过共享 Graph State（配合 Reducer）在汇聚节点合并", "复杂有状态工作流、条件分支 + 并行混合编排"],
-                ["Google ADK", "`ParallelAgent` 嵌套于 `SequentialAgent`（或协调器 LLM 并发委托）", "各子智能体通过独立 `output_key` 写入 Session State，由 `MergerAgent` 读取", "多工具专精智能体并行调研、严格来源归因报告生成"]
+                [
+                  "LangChain (LCEL)",
+                  "`RunnableParallel`（字典/列表）+ `ainvoke`",
+                  "并行输出自动组装为同名键字典，直接管道输入下游 Prompt",
+                  "轻量级多分支 LLM 调用与单次汇总流水线"
+                ],
+                [
+                  "LangGraph",
+                  "图拓扑单节点扇出多条无依赖边",
+                  "通过共享 Graph State（配合 Reducer）在汇聚节点合并",
+                  "复杂有状态工作流、条件分支 + 并行混合编排"
+                ],
+                [
+                  "Google ADK",
+                  "`ParallelAgent` 嵌套于 `SequentialAgent`（或协调器 LLM 并发委托）",
+                  "各子智能体通过独立 `output_key` 写入 Session State，由 `MergerAgent` 读取",
+                  "多工具专精智能体并行调研、严格来源归因报告生成"
+                ]
               ]
             },
             "tip": "关键提示词工程细节：在 ADK `MergerAgent` 中，原书专门加入强约束“Your entire response MUST be grounded exclusively on the Input Summaries, Do NOT add external knowledge”，防止汇总模型在扇入阶段自作主张产生幻觉污染并行调研结果。"
           },
           {
-            "title": "5. 速览（At a Glance）、工程避坑与原书参考文献",
+            "title": "3. 速览（At a Glance）、工程避坑与原书参考文献",
             "summary": "What：纯顺序执行在面对多外部 API/多步独立推理时总耗时线性累加，成为响应瓶颈；Why：识别无依赖子任务并发执行并在汇聚点合并，大幅降低端到端延迟；Rule of Thumb：只要工作流包含多个可独立运行的数据抓取、分块处理或多变体生成任务，即可应用并行化。",
             "points": [
               "工程代价 1（复杂度与成本）：并发架构会显著提升设计、异常隔离、日志关联和调试难度，且瞬时并发请求容易触发 LLM API 的 RPM/TPM 限流",
@@ -110,54 +126,207 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（LangChain vs ADK）",
+      "payload": {
+        "summary": "同一“扇出并发收集 + 扇入顺序汇总”模式在两大主流框架下的实现对比：切换标签查看 LangChain `RunnableParallel` 与 Google ADK `ParallelAgent` + `SequentialAgent` 的编排差异。",
+        "tabs": [
+          {
+            "id": "langchain",
+            "label": "LangChain · RunnableParallel + ainvoke",
+            "language": "python",
+            "code": "import asyncio\nfrom langchain_openai import ChatOpenAI\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain_core.output_parsers import StrOutputParser\nfrom langchain_core.runnables import RunnableParallel, RunnablePassthrough\n\nllm = ChatOpenAI(model=\"gpt-4o-mini\", temperature=0.7)\n\nsummarize_chain = ChatPromptTemplate.from_messages([\n    (\"system\", \"Summarize the following topic concisely:\"), (\"user\", \"{topic}\")\n]) | llm | StrOutputParser()\n\nquestions_chain = ChatPromptTemplate.from_messages([\n    (\"system\", \"Generate three interesting questions about the following topic:\"), (\"user\", \"{topic}\")\n]) | llm | StrOutputParser()\n\nterms_chain = ChatPromptTemplate.from_messages([\n    (\"system\", \"Identify 5-10 key terms from the following topic, separated by commas:\"), (\"user\", \"{topic}\")\n]) | llm | StrOutputParser()\n\n# 1. 并行扇出块 + 透传原 topic\nmap_chain = RunnableParallel({\n    \"summary\": summarize_chain,\n    \"questions\": questions_chain,\n    \"key_terms\": terms_chain,\n    \"topic\": RunnablePassthrough(),\n})\n\n# 2. 顺序扇入汇总\nsynthesis_prompt = ChatPromptTemplate.from_messages([\n    (\"system\", \"Summary: {summary}\\nQuestions: {questions}\\nKey Terms: {key_terms}\\nSynthesize a comprehensive answer.\"),\n    (\"user\", \"Original topic: {topic}\")\n])\nfull_parallel_chain = map_chain | synthesis_prompt | llm | StrOutputParser()\n\n# 异步触发全链路并发\nresponse = asyncio.run(full_parallel_chain.ainvoke(\"The history of space exploration\"))",
+            "steps": [
+              {
+                "title": "Step 1 · 定义互不依赖的子链",
+                "lines": [
+                  9,
+                  19
+                ],
+                "note": "摘要、提问、关键术语三条子链彼此没有数据依赖，全部只依赖同一个 `{topic}` 输入，是理想的扇出候选。"
+              },
+              {
+                "title": "Step 2 · RunnableParallel 扇出 + 透传原输入",
+                "lines": [
+                  21,
+                  27
+                ],
+                "note": "将三条子链装入 `RunnableParallel` 字典实现并发执行，并务必挂载 `\"topic\": RunnablePassthrough()`，防止原始主题在并行转换后丢失。"
+              },
+              {
+                "title": "Step 3 · 扇入汇总与 asyncio 异步触发",
+                "lines": [
+                  29,
+                  37
+                ],
+                "note": "通过管道符把并发产物字典喂给 `synthesis_prompt` 顺序汇总，并用 `ainvoke` 触发单线程事件循环并发，压降网络 I/O 总等待时间。"
+              }
+            ]
+          },
+          {
+            "id": "adk",
+            "label": "Google ADK · ParallelAgent + SequentialAgent",
+            "language": "python",
+            "code": "from google.adk.agents import LlmAgent, ParallelAgent, SequentialAgent\nfrom google.adk.tools import google_search\n\nGEMINI_MODEL = \"gemini-2.0-flash\"\n\nresearcher_1 = LlmAgent(\n    name=\"RenewableEnergyResearcher\", model=GEMINI_MODEL, tools=[google_search],\n    instruction=\"Research latest advancements in renewable energy. Output *only* a 1-2 sentence summary.\",\n    output_key=\"renewable_energy_result\"\n)\nresearcher_2 = LlmAgent(\n    name=\"EVResearcher\", model=GEMINI_MODEL, tools=[google_search],\n    instruction=\"Research latest EV technology. Output *only* a 1-2 sentence summary.\",\n    output_key=\"ev_technology_result\"\n)\nresearcher_3 = LlmAgent(\n    name=\"CarbonCaptureResearcher\", model=GEMINI_MODEL, tools=[google_search],\n    instruction=\"Research carbon capture methods. Output *only* a 1-2 sentence summary.\",\n    output_key=\"carbon_capture_result\"\n)\n\n# 并发执行所有研究员\nparallel_research_agent = ParallelAgent(\n    name=\"ParallelWebResearchAgent\",\n    sub_agents=[researcher_1, researcher_2, researcher_3]\n)\n\n# 严格基于状态摘要汇总，禁止引入外部知识\nmerger_agent = LlmAgent(\n    name=\"SynthesisAgent\", model=GEMINI_MODEL,\n    instruction=\"Synthesize strictly from {renewable_energy_result}, {ev_technology_result}, {carbon_capture_result}. Do NOT add external facts.\"\n)\n\n# 外层顺序编排：先并发收集，再单点汇总\nroot_agent = SequentialAgent(\n    name=\"ResearchAndSynthesisPipeline\",\n    sub_agents=[parallel_research_agent, merger_agent]\n)",
+            "steps": [
+              {
+                "title": "Step 1 · 为并发子智能体分配互斥 output_key",
+                "lines": [
+                  6,
+                  20
+                ],
+                "note": "3 个配备 `google_search` 的研究员各自通过独立 `output_key` 写入共享 Session State，彻底避免并发写入同一键导致状态覆盖。"
+              },
+              {
+                "title": "Step 2 · ParallelAgent 并发扇出",
+                "lines": [
+                  22,
+                  26
+                ],
+                "note": "将 3 个无依赖研究员放入 `ParallelAgent`，框架并发派发联网搜索与摘要任务，总耗时趋近于最慢的一路。"
+              },
+              {
+                "title": "Step 3 · 严格归因汇总 + SequentialAgent 顺序收敛",
+                "lines": [
+                  28,
+                  38
+                ],
+                "note": "外层 `SequentialAgent` 确保全部并发分支结束后再启动 `MergerAgent`；指令强约束“Do NOT add external facts”，阻断汇总阶段幻觉污染。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "易混淆",
+            "front": "为什么单线程异步事件循环（I/O 并发）即使没有多核 CPU 真并行，对 Agent 并行化依然能成倍提速？",
+            "back": "Agent 工作流绝大多数耗时都在等待外部 LLM API 与网络工具响应（I/O 密集型）。事件循环在某一路等待网络返回时立刻切换调度其他分支，从而把总耗时从 T1+T2+T3 压缩到约 max(T1, T2, T3)。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "工程避坑",
+            "front": "在多智能体“扇出并发采集 + 扇入汇总（Fan-out/Fan-in）”架构中，最关键的两个防坑点是什么？",
+            "back": "1) 共享状态写隔离：每个并发分支必须写入互不冲突的状态键或经由确定性 Reducer 归并，防止竞态覆盖；2) 汇总阶段严格归因：收敛节点必须强约束“仅基于各分支产物整合、禁止引入外部臆测”，阻断扇入幻觉。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "核心机制",
+            "front": "在并行扇出—扇入流水线中，为什么收敛汇总阶段往往需要将“原始用户输入/目标”透传下去，而不只接收各并行分支的产物？",
+            "back": "各并行分支产出的只是局部摘要、抽取字段或专项分析；将原始问题与约束无损透传到下游汇总节点，才能让综合模型始终对齐用户的真实诉求与全局上下文。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "架构选型",
+            "front": "引入并行化模式会带来哪些不可忽视的工程代价？",
+            "back": "1) 架构设计、异常隔离、分布式日志关联与调试复杂度显著上升；2) 多分支同时发起 LLM/外部 API 请求容易触发瞬时 RPM/TPM 速率限制与成本尖峰；3) 共享状态若缺少键隔离或 Reducer 会产生竞态覆盖。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "原书在解读 LangChain 的 `asyncio` 并行示例时特别指出了什么底层技术事实？",
+            "kind": "concept",
+            "question": "关于 Agent 并行化中的延迟压缩原理与 I/O 并发机制，以下哪项表述最准确？",
             "options": [
-              "A. Python `asyncio` 受 GIL 限制，在单线程通过事件循环实现的是“并发（Concurrency）”而非多核并行，但对等待网络/API 响应的 I/O 密集型任务同样能大幅缩短总耗时",
-              "B. `asyncio` 会自动把 Python 代码编译成 CUDA 核函数在 GPU 上运行",
-              "C. `asyncio` 只能用于纯 CPU 密集型矩阵乘法，对 LLM API 调用无效"
+              "A. Agent 的主要耗时在网络与 LLM API 响应等待（I/O 密集），通过异步事件循环并发执行无依赖分支，即可将总耗时压缩至接近最慢单路耗时加上汇总耗时",
+              "B. 必须为每个并行分支派生独立操作系统进程并绑定物理 CPU 核心，否则等待云端 LLM API 时无法获得任何提速",
+              "C. 只要将流程改为并行执行，即使后一步强依赖前一步的计算结果，也能安全地同时发起以消除等待"
             ],
             "answer_index": 0,
-            "explanation": "Agent 场景中绝大多数耗时花在等待外部 LLM 和 API 的网络 I/O 上，单线程异步并发即可在空闲等待期切换任务，实现显著加速。"
+            "explanation": "I/O 密集型的 Agent 编排只需异步并发重叠网络等待即可成倍提速，但强数据依赖的步骤仍必须在收敛点之后顺序执行。"
           },
           {
             "id": "q2",
-            "question": "在 Google ADK 的并行研究管道中，3 个并发运行的 `LlmAgent` 研究员如何把各自结果安全地交给后续的 `MergerAgent`？",
+            "kind": "concept",
+            "question": "在“扇出并发（Fan-out）+ 扇入收敛（Fan-in）”的多智能体管道中，并发分支层、状态键隔离与顺序汇总层各自承担什么职责？",
             "options": [
-              "A. 每个研究员通过各自的 `output_key` 将摘要写入共享会话状态，外层 `SequentialAgent` 在 `ParallelAgent` 全部完成后再运行 `MergerAgent` 读取这些状态键",
-              "B. 3 个研究员同时写入同一个全局变量并互相覆盖",
-              "C. `MergerAgent` 必须抢在 `ParallelAgent` 之前运行"
+              "A. 并发层同时触发所有相互依赖的推理步骤，共享同一状态键以便相互覆写取最新值，最后无需汇总直接输出",
+              "B. 并发层同时执行互不依赖的采集或分析分支，各分支写入互斥状态键避免竞态覆盖，收敛层等待全部并发完成后再按顺序综合生成最终结果",
+              "C. 顺序汇总层先于并发层运行以预生成结论，并发层仅负责事后异步记录审计日志"
             ],
-            "answer_index": 0,
-            "explanation": "通过独立的 `output_key` 避免并发写冲突，再由 `SequentialAgent` 保证“先全部并发完成、后单点顺序汇总”的确定性时序。"
+            "answer_index": 1,
+            "explanation": "扇出并发（独立分支）+ 键隔离写入（防止竞态覆盖）+ 顺序收敛（等待全量结果后汇总）构成了标准的 Fan-out/Fan-in 范式。"
           },
           {
             "id": "q3",
-            "question": "在 LangChain 的 `RunnableParallel` 字典中，为什么要额外加入 `\"topic\": RunnablePassthrough()`？",
-            "options": [
-              "A. 为了把用户的原始输入主题无损透传给下游的 `synthesis_prompt`，避免经过并行转换链后丢失原始上下文",
-              "B. 为了强制让 `RunnableParallel` 退化为串行执行",
-              "C. 为了跳过 `StrOutputParser` 的输出解析"
+            "kind": "scenario",
+            "title": "旅行规划 Agent 响应超时优化",
+            "context": "旅行规划 Agent 每次收到用户请求后，按顺序依次调用机票查询（1.8s）、酒店空房（2.1s）、当地活动（1.5s）和餐厅推荐（1.2s）4 个独立 API，再汇总生成行程单（1.5s），总耗时 8.1s 超出 SLA。",
+            "constraints": [
+              "4 个 API 无数据依赖",
+              "目标端到端耗时 < 4.5s",
+              "需控制外部 API 限流"
             ],
-            "answer_index": 0,
-            "explanation": "`RunnablePassthrough()` 将输入原封不动传递给下一个组件，使汇总 Prompt 能同时拿到并行结果与原始主题。"
+            "question": "以下哪种架构调整最合理？",
+            "options": [
+              "A. 把 4 个查询连同最终行程生成一起放进并行扇出层同时并发执行",
+              "B. 将 4 个独立查询放入扇出并行层并发执行（约 2.1s），在收敛点用顺序汇总节点整合行程单（总耗时约 3.6s），并对并发度与单路超时做好隔离",
+              "C. 维持 4 个查询严格串行，仅把最终行程汇总节点替换为更小的快速模型以压缩整体耗时"
+            ],
+            "answer_index": 1,
+            "explanation": "4 个外部 API 互不依赖适合并行化，但最终行程汇总强依赖 4 路查询结果，必须置于收敛点之后顺序执行，总耗时可从 8.1s 降至约 3.6s。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "行程汇总节点强依赖 4 个查询 API 的返回结果，强行并行会导致汇总节点拿不到实时数据而产生幻觉或报错。"
+              },
+              {
+                "verdict": "best",
+                "detail": "标准的 Fan-out / Fan-in 改造：将 4 路无依赖 I/O 并发耗时从 6.6s 压至 ~2.1s，再由收敛节点汇总（总耗时 ~3.6s），同时兼顾超时隔离与限流保护。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "即便汇总耗时降到 0.5s，4 路串行查询仍需 6.6s，总耗时远超 4.5s SLA，未触及串行 I/O 累加的根因。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "引入并行化模式虽然能显著降低端到端延迟，但原书在 Key Takeaways 中明确警示了什么副作用？",
+            "kind": "scenario",
+            "title": "多源研报并发汇总出现数据覆盖与事实编造",
+            "context": "团队搭建了由 3 个并行行业研究员和 1 个汇总智能体组成的研报管道，上线后却发现最终报告经常丢失其中两个领域的数据，且汇总节点偶尔会自行补充未检索到的过时年份数据。",
+            "constraints": [
+              "并发写入共享会话状态",
+              "要求严格来源归因",
+              "三路并发执行"
+            ],
+            "question": "最直接有效的根因排查与修复方案是什么？",
             "options": [
-              "A. 会显著增加架构设计、调试与系统日志追踪的复杂性和成本",
-              "B. 并行化会让总执行时间比顺序执行更长",
-              "C. 并行化无法与提示词链或路由模式组合使用"
+              "A. 检查 3 个并发研究员是否误写入了同一个共享状态键（改为互不冲突的独立键名），并在汇总节点指令中显式强约束“仅基于各分支状态结果汇总、禁止引入外部事实”",
+              "B. 将 3 个研究员从并行改为串行执行，但继续保留三者依次写入同一个共享状态键",
+              "C. 保持现有状态配置不变，把汇总节点升级为参数更大的模型以提高综合稳定性"
             ],
             "answer_index": 0,
-            "explanation": "并发不是免费的午餐：除了 API 并发限流与瞬时成本，它在系统设计、错误隔离、日志归因与调试上都会带来明显复杂度。"
+            "explanation": "并发分支共用同一状态键会造成覆盖丢失，而汇总阶段未加“严格基于输入摘要”约束则会诱发模型利用参数记忆编造外部事实。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "一针见血解决两个根因：互斥状态键消除并发状态覆盖，严格归因指令阻断汇总节点在扇入阶段的幻觉污染。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "即使改成串行，共用同一个状态键依然会导致后一个研究员覆盖前一个研究员的结果，且白白损失了并行提速收益。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "换更大模型无法解决共享状态键覆盖 Bug，反而可能因为模型参数记忆更丰富而更容易在无约束时擅自补充外部信息。"
+              }
+            ]
           }
         ]
       }

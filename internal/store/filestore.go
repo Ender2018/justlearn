@@ -105,6 +105,7 @@ func (s *FileStore) RebuildIndex(ctx context.Context) error {
 			return fmt.Errorf("validate note %q: %w", entry.Name(), err)
 		}
 		qCount := note.QuizCount()
+		fcCount := note.FlashcardCount()
 		items = append(items, schema.NoteIndexItem{
 			Slug:           note.Slug,
 			Title:          note.Title,
@@ -114,6 +115,7 @@ func (s *FileStore) RebuildIndex(ctx context.Context) error {
 			Tags:           note.Tags,
 			ReadingMinutes: note.ReadingMinutes,
 			QuizCount:      qCount,
+			FlashcardCount: fcCount,
 			Accent:         note.Accent,
 			CreatedAt:      note.CreatedAt,
 			Series:         note.Series,
@@ -146,6 +148,7 @@ func (s *FileStore) RebuildIndex(ctx context.Context) error {
 			ss.ChapterCount++
 			ss.TotalMinutes += note.ReadingMinutes
 			ss.TotalQuizzes += qCount
+			ss.TotalFlashcards += fcCount
 			for _, t := range note.Tags {
 				seriesTagCounts[note.Series][t]++
 			}

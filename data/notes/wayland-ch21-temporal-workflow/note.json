@@ -115,54 +115,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "持久化工作流引擎（如 Temporal）为何能将普通业务代码变成“崩溃后自动断点续传的状态机”？",
+            "back": "它将每一步外部活动（Activity）的执行结果按序写入持久化事件日志。Worker 崩溃重启后，引擎从头重放编排代码，但已完成的活动直接从事件历史读回结果而不再重复执行，从而无缝从断点继续推进。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "架构权衡",
+            "front": "在持久化工作流架构中，为什么必须严格划分“确定性编排层（Workflow）”与“副作用执行层（Activity）”？",
+            "back": "编排层会被反复重放，因此相同历史必须走完全一致的分支，禁用直接获取系统时间、随机数、环境变量、原生并发协程与网络 I/O；所有外部副作用、LLM 调用与重试策略必须封装在 Activity 中由引擎持久化结果。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "生产避坑",
+            "front": "线上存在大量运行中的长时工作流实例时，直接往原有步骤中间插入新活动会发生什么，应如何平滑热升级？",
+            "back": "旧实例重放时新代码生成的事件序列与历史日志不匹配，会立刻触发 non-determinism 错误。正确做法是用版本门控（Version Gating）做分支，让旧实例沿老路径安全重放、新实例走新路径，并在上线前用真实历史做重放回归测试。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "工程实践",
+            "front": "在持久化工作流中实现人工“暂停 / 恢复”控制时，为什么事件驱动挂起远优于循环休眠轮询？",
+            "back": "循环休眠轮询会持续向事件历史写入大量无意义计时器事件，迅速撑爆历史体积并增加重放开销；通过信号（Signal）配合事件驱动挂起（Await），在收到恢复或取消信号前零事件写入、零轮询开销。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Temporal Workflow 代码中直接调用 `time.Now()` 或 `http.Get()` 会导致什么问题？",
+            "kind": "concept",
+            "question": "持久化工作流引擎通过事件历史重放实现崩溃恢复。以下哪项关于编排层（Workflow）确定性约束的表述最准确？",
             "options": [
-              "A. 破坏 Workflow 的确定性：当崩溃恢复重放历史事件时，产生与原历史不一致的结果或分支，触发 non-determinism 错误",
-              "B. 编译直接报错无法通过",
-              "C. 只是性能略微下降，对重放没有影响"
+              "A. 编排层可以自由读取系统时间和环境变量，只要把外部 HTTP/LLM 请求放进独立 Activity 即可",
+              "B. 编排层必须保证相同历史重放时产生完全一致的决策序列，因此时间、随机数、环境变量、并发调度与外部 I/O 都必须通过工作流引擎原语或 Activity 隔离",
+              "C. 确定性约束仅在单机部署时生效，多 Worker 集群部署时由调度中心自动消除非确定性差异"
             ],
-            "answer_index": 0,
-            "explanation": "Workflow 重放要求相同输入产生完全相同的决策序列；时间必须用 `workflow.Now(ctx)`，网络请求必须放进 Activity。"
+            "answer_index": 1,
+            "explanation": "重放时系统时钟已推进、环境变量可能在不同 Worker 间变化、随机数会产生新值，任何一处非确定性都会导致分支漂移并触发 non-determinism 错误。"
           },
           {
             "id": "q2",
-            "question": "线上还有大量运行中的旧版 Workflow 实例，此时要在 `ActivityA` 和 `ActivityB` 之间新增 `ActivityNew`，正确做法是什么？",
+            "kind": "concept",
+            "question": "在持久化工作流中，对于日志落库、监控打点、审计记录等非关键副作用，采用 Fire-and-Forget（极短超时、单次尝试、不等待结果返回）的核心目的是什么？",
             "options": [
-              "A. 直接插入 `ExecuteActivity(ctx, ActivityNew)` 并重启 Worker",
-              "B. 用 `workflow.GetVersion(ctx, \"add_activity_new_v1\", workflow.DefaultVersion, 1) >= 1` 包裹 `ActivityNew`，让旧实例重放走老路径、新实例走新路径",
-              "C. 手动把所有运行中的旧任务全部强杀"
+              "A. 将非关键持久化与主业务链路解耦，防止监控或审计系统短暂抖动阻塞长时 Agent 主流程或拉长用户等待",
+              "B. 绕过工作流引擎的事件持久化机制，使日志数据仅留在本地内存以节省磁盘",
+              "C. 让引擎在每次崩溃重放时无限重试日志写入，直到审计库达成强一致"
             ],
-            "answer_index": 1,
-            "explanation": "版本门控让新旧两套执行路径安全共存，避免破坏正在运行的工作流重放历史。"
+            "answer_index": 0,
+            "explanation": "非关键副作用不应成为主流程的可用性瓶颈；短超时、不重试且不阻塞等待结果，可在保留可观测性的同时保护核心链路稳定性。"
           },
           {
             "id": "q3",
-            "question": "为什么 Shannon 的暂停检查点 `CheckPausePoint` 使用 `workflow.Await` 阻塞，而不是写一个 `for paused { sleep(1s) }` 循环？",
+            "kind": "scenario",
+            "title": "长时多步研究 Agent 线上新增步骤无停机升级",
+            "context": "某企业级研究 Agent 运行在持久化工作流引擎上，单次任务耗时 30 分钟，线上同时存在数百个运行中的旧实例。团队需要在“查询拆解”和“报告综合”之间新增一个“记忆检索”步骤，并要求今晚无停机发布。",
+            "constraints": ["零中断运行中实例", "发布前可验证兼容性", "新实例立即启用新步骤"],
+            "question": "以下哪种升级与验证方案最稳妥？",
             "options": [
-              "A. 因为 Go 语言没有 sleep 函数",
-              "B. `workflow.Await` 在收到恢复/取消信号前完全挂起，不会往 Temporal 事件历史里持续写入大量轮询计时器事件",
-              "C. `workflow.Await` 会自动把任务标记为 FAILED"
+              "A. 直接在两步之间插入新活动并滚动重启 Worker，依赖引擎的自动重试机制平滑迁移旧实例",
+              "B. 停止接收新任务，等待全部运行中的旧实例自然结束或强杀后再全量发布新代码",
+              "C. 用版本门控为新步骤加分支（旧实例重放走老路径、新实例走新路径），上线前导出生产事件历史执行重放回归测试"
             ],
-            "answer_index": 1,
-            "explanation": "轮询计时器会迅速撑爆事件历史并浪费存储，`workflow.Await` 是事件驱动的零轮询挂起。"
+            "answer_index": 2,
+            "explanation": "版本门控是持久化工作流热升级的标准机制，配合基于真实历史 JSON 的离线重放测试，可在发布前彻底拦截 non-determinism 事故。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "直接插入新步骤会导致所有运行中的旧实例在重放时事件序列错位，立刻抛出 non-determinism 错误且重试无法自愈。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "排空旧实例确实能避免重放冲突，但违反了无停机发布约束，在存在数小时甚至数天长任务时几乎不可行。"
+              },
+              {
+                "verdict": "best",
+                "detail": "版本门控实现新旧路径安全共存，离线重放回归测试则提前验证了对存量实例的零破坏，完全满足无停机升级要求。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "如何在上线新代码之前，提前验证对 Workflow 的修改没有破坏已有生产任务的确定性重放？",
+            "kind": "scenario",
+            "title": "持续监控型 Agent 的事件历史膨胀与大对象传递治理",
+            "context": "一个 7x24 小时运行的持续监控 Agent 通过循环定期抓取网页并分析，且每次抓取活动直接把 5MB 原始网页 JSON 作为返回值传给编排层。运行一周后，事件历史体积暴增、重放延迟飙升并频繁出现序列化超时。",
+            "constraints": ["长周期循环运行", "单步产出数 MB 数据", "控制重放延迟与历史体积"],
+            "question": "作为架构师，应优先采取哪套治理措施？",
             "options": [
-              "A. 用 `temporal workflow show --output json` 导出历史 JSON，再在 Go 单元测试中用 `worker.NewWorkflowReplayer()`（或 `make replay`）跑重放检查",
-              "B. 上线后观察用户是否投诉",
-              "C. 关闭所有 Activity 的重试策略"
+              "A. 调大工作流引擎的单条消息体积上限与超时时间，并扩容后端数据库磁盘以容纳全部历史",
+              "B. 将大体积原始数据存入对象存储并在步骤间仅传递路径引用，同时对长循环工作流定期触发“以新实例延续（Continue-As-New）”截断历史链",
+              "C. 将全部循环监控逻辑塞进单个超长 Activity 同步执行，彻底跳过编排层的事件日志记录"
             ],
-            "answer_index": 0,
-            "explanation": "Temporal CLI 本身不含 replay 命令，需通过 SDK 的 `WorkflowReplayer` 在测试中重放真实历史文件，提前捕获 non-determinism 错误。"
+            "answer_index": 1,
+            "explanation": "持久化工作流事件历史只适合存轻量元数据与状态引用，大载荷应走外部对象存储，无限循环必须用 Continue-As-New 定期重置历史长度。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "单纯扩容无法解决无限循环导致的事件数线性增长，且 MB 级载荷仍会持续拖垮每次重放的序列化与网络传输。"
+              },
+              {
+                "verdict": "best",
+                "detail": "对象存储引用消除大载荷序列化瓶颈，Continue-As-New 将无限循环拆为有界历史链，从根源解决膨胀与重放延迟问题。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "放进单个 Activity 虽避开了历史膨胀，但丧失了步级断点续传、细粒度重试与可观测性，退化回脆弱的传统长进程。"
+              }
+            ]
           }
         ]
       }

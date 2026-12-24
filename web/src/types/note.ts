@@ -15,6 +15,7 @@ export interface SeriesSummary {
   chapter_count: number
   total_minutes: number
   total_quizzes: number
+  total_flashcards?: number
 }
 
 export interface NoteIndexItem {
@@ -26,6 +27,7 @@ export interface NoteIndexItem {
   tags: string[]
   reading_minutes: number
   quiz_count: number
+  flashcard_count?: number
   accent?: string
   created_at: string
   series?: string
@@ -96,20 +98,63 @@ export interface ConceptsPayload {
   items: ConceptItem[]
 }
 
+export interface QuizOptionFeedback {
+  verdict: 'best' | 'acceptable' | 'suboptimal'
+  detail: string
+}
+
 export interface QuizQuestion {
   id: string
+  kind?: 'concept' | 'scenario'
+  title?: string
+  context?: string
+  constraints?: string[]
   question: string
   options: string[]
   answer_index: number
   explanation: string
+  option_feedbacks?: QuizOptionFeedback[]
 }
 
 export interface QuizPayload {
   questions: QuizQuestion[]
 }
 
+export interface FlashcardItem {
+  id: string
+  tag?: string
+  front: string
+  back: string
+}
+
+export interface FlashcardsPayload {
+  cards: FlashcardItem[]
+}
+
+export type FlashcardStatus = 'review' | 'mastered'
+
+export interface CodeWalkthroughStep {
+  title: string
+  lines: [number, number]
+  note: string
+}
+
+export interface CodeWalkthroughTab {
+  id: string
+  label: string
+  language?: string
+  code: string
+  steps: CodeWalkthroughStep[]
+}
+
+export interface CodeWalkthroughPayload {
+  summary?: string
+  tabs: CodeWalkthroughTab[]
+}
+
 export interface QuizProgress {
   answered: Record<string, number> // questionId -> selected option index
   correctCount: number
   totalCount: number
+  wrongIds?: string[]
 }

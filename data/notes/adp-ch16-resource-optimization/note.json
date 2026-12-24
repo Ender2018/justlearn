@@ -5,7 +5,13 @@
   "tl_dr": "资源感知优化让智能体在运行期动态监控并权衡计算、时间与财务资源：通过 Router Agent 按任务复杂度与预算动态路由模型（如 Gemini Flash vs Pro、gpt-4o-mini vs o4-mini），配合 Critique Agent 闭环反馈、OpenRouter 自动故障回退以及上下文修剪与自适应工具选型，在质量与成本间达成最优平衡。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2016_%20Resource-Aware%20Optimization",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Resource Optimization", "Model Routing", "Google ADK", "OpenRouter"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Resource Optimization",
+    "Model Routing",
+    "Google ADK",
+    "OpenRouter"
+  ],
   "reading_minutes": 10,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,36 +47,64 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（5 大核心板块）",
+      "nav_label": "全章深度拆解（场景 · 闭环路由 · 9 大谱系 · 文献）",
       "payload": {
         "items": [
           {
-            "title": "16.1 模式原理与六大真实业务场景",
+            "title": "1. 模式原理与六大真实业务场景",
             "summary": "资源感知优化与普通规划的本质区别在于引入了计算、时间与财务约束决策。以金融分析师的数据分析任务为例：急需初步趋势摘要时用快速低价模型；关键投资决策且预算时间充裕时再调用高精度慢模型；分层旅行规划器中则用 Gemini Pro 做多步行程规划，用 Gemini Flash 执行查机票、查酒店等重复工具调用。",
             "table": {
-              "headers": ["应用场景", "核心约束维度", "典型资源优化策略"],
+              "headers": [
+                "应用场景",
+                "核心约束维度",
+                "典型资源优化策略"
+              ],
               "rows": [
-                ["成本优化的 LLM 使用", "API 财务预算", "按任务难度在大型昂贵模型与小型经济模型间动态路由"],
-                ["延迟敏感操作", "响应时间（RT）", "实时系统选择更快、推理路径更短的执行链路"],
-                ["能源效率优化", "边缘设备电池电量", "轻量化推理与本地/云端卸载策略以延长续航"],
-                ["服务可靠性回退", "可用性与 SLA", "主模型限流或过载时自动切换备用模型实现优雅降级"],
-                ["数据使用管理", "带宽与存储成本", "优先检索摘要数据而非拉取全量原始数据集"],
-                ["多智能体自适应分配", "集群算力负载", "智能体依据当前算力负载与可用时间自主认领任务"]
+                [
+                  "成本优化的 LLM 使用",
+                  "API 财务预算",
+                  "按任务难度在大型昂贵模型与小型经济模型间动态路由"
+                ],
+                [
+                  "延迟敏感操作",
+                  "响应时间（RT）",
+                  "实时系统选择更快、推理路径更短的执行链路"
+                ],
+                [
+                  "能源效率优化",
+                  "边缘设备电池电量",
+                  "轻量化推理与本地/云端卸载策略以延长续航"
+                ],
+                [
+                  "服务可靠性回退",
+                  "可用性与 SLA",
+                  "主模型限流或过载时自动切换备用模型实现优雅降级"
+                ],
+                [
+                  "数据使用管理",
+                  "带宽与存储成本",
+                  "优先检索摘要数据而非拉取全量原始数据集"
+                ],
+                [
+                  "多智能体自适应分配",
+                  "集群算力负载",
+                  "智能体依据当前算力负载与可用时间自主认领任务"
+                ]
               ]
             }
           },
           {
-            "title": "16.2 Google ADK 实战：Router Agent 与 Critique Agent 闭环",
-            "summary": "Google ADK 支持多智能体模块化编排（直接调用 Gemini 2.5 Pro/Flash 或通过 LiteLLM 接入第三方模型）。Router Agent 可基于词数等简单启发式指标，也可升级为专门的 LLM/ML 分类器并通过提示词调优或微调提升路由精度；Critique Agent 负责审查输出准确性与完整性，其反馈既用于自我纠正，也间接暴露路由错误（如“杀鸡用牛刀”或“小马拉大车”）。",
-            "code": "from google.adk.agents import Agent, BaseAgent\nfrom google.adk.events import Event\nfrom google.adk.agents.invocation_context import InvocationContext\n\ngemini_pro_agent = Agent(\n    name=\"GeminiProAgent\", model=\"gemini-2.5-pro\",\n    description=\"A highly capable agent for complex queries.\",\n    instruction=\"You are an expert assistant for complex problem-solving.\"\n)\ngemini_flash_agent = Agent(\n    name=\"GeminiFlashAgent\", model=\"gemini-2.5-flash\",\n    description=\"A fast and efficient agent for simple queries.\",\n    instruction=\"You are a quick assistant for straightforward questions.\"\n)\n\nclass QueryRouterAgent(BaseAgent):\n    name: str = \"QueryRouter\"\n    async def _run_async_impl(self, context: InvocationContext):\n        user_query = context.current_message.text\n        if len(user_query.split()) < 20:\n            resp = await gemini_flash_agent.run_async(context.current_message)\n            yield Event(author=self.name, content=f\"Flash Agent processed: {resp}\")\n        else:\n            resp = await gemini_pro_agent.run_async(context.current_message)\n            yield Event(author=self.name, content=f\"Pro Agent processed: {resp}\")"
+            "title": "2. 动态路由、Critique 闭环与 OpenRouter 回退机制",
+            "summary": "原书围绕“路由决策 + 质量审计 + 故障回退”给出了三套互补的架构组件，可根据团队技术栈灵活组合：",
+            "points": [
+              "Google ADK 分层路由与 LiteLLM 扩展：支持直接编排 Gemini 2.5 Pro/Flash 或经 LiteLLM 接入第三方模型；Router Agent 既可用词数等轻量启发式指标，也可升级为专门的 LLM/ML 分类器并通过提示词调优或微调持续提升路由精度",
+              "Critique Agent 间接控本闭环：Critique Agent 不直接操作账单，但通过审查回答的准确性与完整性，既能触发自我纠正，也能暴露次优路由（如简单题派给 Pro“杀鸡用牛刀”、难题派给 Flash“小马拉大车”），为优化 Router 提供高质量反馈信号",
+              "OpenAI 三分类 + Google Custom Search：按意图分为 `simple`（派给 `gpt-4o-mini`）、`reasoning`（派给 `o4-mini`）与 `internet_search`（先查 Google CSE 再交给 `gpt-4o` 综合）",
+              "OpenRouter 统一网关与 Sequential Fallback：既可通过 `openrouter/auto` 自动择优模型，也可通过 `models` 数组声明顺序回退列表，在主模型限流、过载或内容过滤失败时无缝降级至备用模型并准确反映实际生效模型与费用"
+            ]
           },
           {
-            "title": "16.3 OpenAI 三分类路由与 OpenRouter 统一回退实战",
-            "summary": "原书给出了两套可直接落地的路由实现：（1）OpenAI + Google Custom Search 三分类路由器，将提示词分为 `simple`（派给 `gpt-4o-mini`）、`reasoning`（派给 `o4-mini`）与 `internet_search`（先查 Google CSE 再交给 `gpt-4o` 综合）；（2）OpenRouter 统一网关，通过 `openrouter/auto` 自动择优模型，或通过 `models` 数组实现顺序模型回退（Sequential Fallback）。",
-            "code": "# 1) OpenAI 三分类动态路由核心逻辑\ndef handle_prompt(prompt: str) -> dict:\n    classification = classify_prompt(prompt)[\"classification\"]  # simple | reasoning | internet_search\n    search_results = google_search(prompt) if classification == \"internet_search\" else None\n    model_map = {\"simple\": \"gpt-4o-mini\", \"reasoning\": \"o4-mini\", \"internet_search\": \"gpt-4o\"}\n    model = model_map[classification]\n    full_prompt = f\"Use web results: {search_results}\\nQuery: {prompt}\" if search_results else prompt\n    resp = client.chat.completions.create(model=model, messages=[{\"role\": \"user\", \"content\": full_prompt}])\n    return {\"classification\": classification, \"model\": model, \"response\": resp.choices[0].message.content}\n\n# 2) OpenRouter 自动路由与顺序回退请求体\nauto_payload = {\"model\": \"openrouter/auto\", \"messages\": [{\"role\": \"user\", \"content\": \"...\"}]}\nfallback_payload = {\n    \"models\": [\"anthropic/claude-3.5-sonnet\", \"gryphe/mythomax-l2-13b\"],\n    \"messages\": [{\"role\": \"user\", \"content\": \"...\"}]\n}"
-          },
-          {
-            "title": "16.4 超越模型切换：9 大智能体资源优化全谱系",
+            "title": "3. 超越模型切换：9 大智能体资源优化全谱系",
             "summary": "动态模型切换只是起点，生产级资源感知系统还需结合工具、上下文、通信与分布式算力等多维度优化手段。",
             "points": [
               "动态模型切换（Dynamic Model Switching）：按任务复杂度在轻量模型与强推理模型间动态切换",
@@ -85,7 +119,7 @@
             ]
           },
           {
-            "title": "16.5 At a Glance 速览法则、工程坑与原书参考文献",
+            "title": "4. At a Glance 速览法则、工程坑与原书参考文献",
             "summary": "What：无动态管理策略会导致在简单任务上浪费昂贵算力、在复杂任务上质量失守；Why：通过 Router Agent 动态分流 + Critique Agent 质量审计 + Fallback 容错，实现质量与成本的编程化平衡；Rule of Thumb：适用于严格 API 预算、低延迟敏感、边缘能耗受限及多步骤复杂度差异大的工作流。",
             "tip": "工程避坑：（1）分类器本身不要用比下游还贵、还慢的超大模型，否则路由开销反噬收益（原书示例用 `gpt-4o` 分类路由到 `gpt-4o-mini` 仅作教学演示，生产环境应改用更轻量的分类器或规则+小模型）；（2）Critique Agent 应配置为同时审查“原始查询 + 生成文本”，避免脱离原意做空泛评判。",
             "links": [
@@ -115,58 +149,191 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（ADK vs OpenAI & OpenRouter）",
+      "payload": {
+        "summary": "对比两套资源感知路由实现：Google ADK 基于 `BaseAgent` 的轻/重模型动态分流，以及 OpenAI 三分类路由器 + OpenRouter 顺序回退配置。",
+        "tabs": [
+          {
+            "id": "google-adk",
+            "label": "Google ADK · BaseAgent 轻重模型分流",
+            "language": "python",
+            "code": "from google.adk.agents import Agent, BaseAgent\nfrom google.adk.events import Event\nfrom google.adk.agents.invocation_context import InvocationContext\n\ngemini_pro_agent = Agent(\n    name=\"GeminiProAgent\", model=\"gemini-2.5-pro\",\n    description=\"A highly capable agent for complex queries.\",\n    instruction=\"You are an expert assistant for complex problem-solving.\"\n)\ngemini_flash_agent = Agent(\n    name=\"GeminiFlashAgent\", model=\"gemini-2.5-flash\",\n    description=\"A fast and efficient agent for simple queries.\",\n    instruction=\"You are a quick assistant for straightforward questions.\"\n)\n\nclass QueryRouterAgent(BaseAgent):\n    name: str = \"QueryRouter\"\n    async def _run_async_impl(self, context: InvocationContext):\n        user_query = context.current_message.text\n        if len(user_query.split()) < 20:\n            resp = await gemini_flash_agent.run_async(context.current_message)\n            yield Event(author=self.name, content=f\"Flash Agent processed: {resp}\")\n        else:\n            resp = await gemini_pro_agent.run_async(context.current_message)\n            yield Event(author=self.name, content=f\"Pro Agent processed: {resp}\")",
+            "steps": [
+              {
+                "title": "Step 1 · 声明高低两档能力专精 Agent",
+                "lines": [
+                  5,
+                  14
+                ],
+                "note": "分别封装 gemini-2.5-pro（复杂推理）与 gemini-2.5-flash（高频简单查询），职责与算力层级清晰分离。"
+              },
+              {
+                "title": "Step 2 · 继承 BaseAgent 实现自定义资源路由",
+                "lines": [
+                  16,
+                  25
+                ],
+                "note": "示例用词数 < 20 作为零延迟启发式规则；生产环境可无缝替换为轻量 ML 分类器，并结合 Critique Agent 反馈持续修正阈值与路由策略。"
+              }
+            ]
+          },
+          {
+            "id": "openai-openrouter",
+            "label": "OpenAI 三分类路由 & OpenRouter 回退",
+            "language": "python",
+            "code": "# 1) OpenAI 三分类动态路由核心逻辑\ndef handle_prompt(prompt: str) -> dict:\n    classification = classify_prompt(prompt)[\"classification\"]  # simple | reasoning | internet_search\n    search_results = google_search(prompt) if classification == \"internet_search\" else None\n    model_map = {\"simple\": \"gpt-4o-mini\", \"reasoning\": \"o4-mini\", \"internet_search\": \"gpt-4o\"}\n    model = model_map[classification]\n    full_prompt = f\"Use web results: {search_results}\\nQuery: {prompt}\" if search_results else prompt\n    resp = client.chat.completions.create(model=model, messages=[{\"role\": \"user\", \"content\": full_prompt}])\n    return {\"classification\": classification, \"model\": model, \"response\": resp.choices[0].message.content}\n\n# 2) OpenRouter 自动路由与顺序回退请求体\nauto_payload = {\"model\": \"openrouter/auto\", \"messages\": [{\"role\": \"user\", \"content\": \"...\"}]}\nfallback_payload = {\n    \"models\": [\"anthropic/claude-3.5-sonnet\", \"gryphe/mythomax-l2-13b\"],\n    \"messages\": [{\"role\": \"user\", \"content\": \"...\"}]\n}",
+            "steps": [
+              {
+                "title": "Step 1 · 三分类动态映射与按需搜索",
+                "lines": [
+                  1,
+                  9
+                ],
+                "note": "仅在分类为 internet_search 时才付费触发外部搜索；simple 走低成本 gpt-4o-mini，reasoning 走 o4-mini。注意生产中 classify_prompt 本身必须轻量，避免路由成本反噬。"
+              },
+              {
+                "title": "Step 2 · OpenRouter 自动择优与顺序回退",
+                "lines": [
+                  11,
+                  16
+                ],
+                "note": "openrouter/auto 自动按提示词择优；fallback_payload 通过 models 列表在主模型限流、过载或过滤失败时自动按序降级到下一个可用模型。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心机制",
+            "front": "Critique Agent 并不直接操作 API 预算账户，它是如何“间接控本”的？",
+            "back": "通过同时审查“原始查询 + 生成文本”的质量与完整性，暴露次优路由失误（简单题派给 Pro 浪费预算、难题派给 Flash 质量失守），输出反馈信号驱动 Router 提示词调优、微调或强化学习。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "工程避坑",
+            "front": "搭建动态模型路由器时，为什么说“用昂贵旗舰模型做前置分类器，去把简单请求路由给低价小模型”是典型反模式？",
+            "back": "分类器本身比下游轻量模型更贵、更慢，导致每次简单请求都要先付一笔昂贵的路由费与首字延迟，路由开销直接反噬省下来的钱；生产环境应改用规则启发式、轻量判别分类器或极低成本小模型做路由。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "架构选型",
+            "front": "在分层旅行规划器等复杂 Agent 中，为什么应该让强推理大模型与轻量快速模型分工协作，而不是全流程单用强模型？",
+            "back": "多步行程规划需要全局上下文与复杂权衡，适合强推理模型；而拆解后的查机票、查酒店、查天气属于高频重复工具调用，交给轻量快速模型能在几乎不损质量的前提下大幅压降延迟与成本。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "易混淆",
+            "front": "除了“动态切换大小模型”外，原书还列举了哪些高杠杆的智能体资源优化手段？",
+            "back": "包括上下文修剪与摘要（直接砍输入 Token）、自适应工具选型（权衡工具费用与延迟）、多智能体成本敏感探索（把 Agent 间通信与算力一并优化）、顺序模型回退（Sequential Fallback）以及边缘节能部署。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在分层旅行规划器（Hierarchical Agent）中，原书推荐如何分配 Gemini Pro 与 Gemini Flash？",
+            "kind": "concept",
+            "question": "关于 Critique Agent 在资源感知优化闭环中的职责与配置要点，以下哪项描述最准确？",
             "options": [
-              "A. 全部步骤统一使用 Gemini Pro，避免多模型维护成本",
-              "B. 用 Gemini Pro 负责高层多步行程规划与复杂逻辑决策，用 Gemini Flash 执行查机票、查酒店等简单重复的工具调用",
-              "C. 用 Gemini Flash 做高层规划，用 Gemini Pro 做简单网络查询",
-              "D. 两个模型同时对每个请求跑一遍再随机选一个结果"
+              "A. 仅审查生成文本的流畅度，无需查看用户原始查询，从而节省一半输入 Token",
+              "B. 通过同时审查“原始查询 + 生成文本”来评估准确性与完整性，识别“杀鸡用牛刀”或“小马拉大车”等次优路由并输出反馈信号优化 Router",
+              "C. 在每次模型推理前拦截请求并直接截断超过 100 Token 的回答，以硬性压低账单"
             ],
             "answer_index": 1,
-            "explanation": "高层规划需要深度上下文理解与复杂推理，适合强模型；拆解后的查价、查库存等重复工具调用交给轻量快速的 Flash 模型性价比最高。"
+            "explanation": "Critique Agent 必须同时审阅原始查询与生成结果，才能准确判断路由是否错配，并为 Router 的调优提供有效反馈信号。"
           },
           {
             "id": "q2",
-            "question": "虽然 Critique Agent 不直接操作预算账户，但它是如何“间接参与预算管理”的？",
+            "kind": "concept",
+            "question": "在资源感知优化的“顺序模型回退（Sequential Model Fallback）”机制中，当首选模型遭遇限流（429）、过载或内容过滤异常时，系统应如何处理？",
             "options": [
-              "A. 自动向云厂商申请 API 账单折扣",
-              "B. 在运行时强行截断所有超过 100 Token 的输出",
-              "C. 通过评审响应质量识别次优路由（如简单查询派给 Pro 造成浪费、复杂查询派给 Flash 导致质量不足），输出反馈信号用于优化 Router 逻辑",
-              "D. 直接替换掉 Router Agent 自己回答所有用户问题"
+              "A. 自动按预设的有序备用模型列表依次切换至下一个可用模型直至成功或列表耗尽，并在响应元数据中透传实际生效模型与费用",
+              "B. 每次请求都同时并发调用列表中的所有模型，再把多个回答拼接返回给用户",
+              "C. 无限重试首选模型直到限流解除，绝不切换到其他备用模型以防风格波动"
             ],
-            "answer_index": 2,
-            "explanation": "Critique Agent 既用于自我纠正，也持续审计路由效果，其反馈信号可用于提示词调优、微调或强化学习以持续修正资源错配。"
+            "answer_index": 0,
+            "explanation": "顺序模型回退面向高可用性与 SLA，通过有序备用模型列表实现优雅降级与成本可观测。"
           },
           {
             "id": "q3",
-            "question": "在 OpenRouter 的顺序模型回退（Sequential Model Fallback）机制中，当主模型因限流或过载失败时会发生什么？",
-            "options": [
-              "A. 系统自动按 `models` 列表顺序将请求重新路由到下一个备用模型，直至成功或列表耗尽，并返回实际执行模型的费用与标识",
-              "B. 系统立刻抛出 500 错误并终止整个智能体工作流",
-              "C. 系统无限重试主模型直到限流解除",
-              "D. 系统将多个模型的输出拼接成一段混合文本返回"
+            "kind": "scenario",
+            "title": "SaaS 智能客服“路由后账单反而暴涨”排障",
+            "context": "团队上线了三分类模型路由：用昂贵的旗舰大模型对每条用户提问做复杂度分类，再将 80% 的简单问答路由给低价轻量模型。上线一周后财务复盘发现，总 API 账单不降反升，且简单问答的端到端延迟翻了一倍。",
+            "constraints": [
+              "80% 为简单问答",
+              "预算不降反升",
+              "延迟翻倍"
             ],
-            "answer_index": 0,
-            "explanation": "Sequential Fallback 通过分层模型列表实现运营冗余与优雅降级，确保服务连续性并在响应元数据中准确反映实际生效模型与费用。"
+            "question": "导致这一反常现象的根因及最直接的修复方案是什么？",
+            "options": [
+              "A. 下游轻量模型性价比不够高，应该把 80% 的简单问答全部改走深度推理模型",
+              "B. 前置分类器用了比下游更贵更慢的旗舰模型，路由开销反噬收益；应将分类器降级为规则启发式 + 轻量微调分类器/极小模型，并配合上下文修剪摘要",
+              "C. 直接交给第三方黑盒自动路由，同时彻底取消本地上下文长度控制"
+            ],
+            "answer_index": 1,
+            "explanation": "绝不能用比下游更贵、更慢的大模型来做前置分类路由，否则每次请求都多付一次高昂的分类成本与首字延迟。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "方向完全错误：把简单问答交给深度推理模型只会让账单和延迟进一步恶化。"
+              },
+              {
+                "verdict": "best",
+                "detail": "直击根因：用超轻量路由取代昂贵的旗舰分类器，彻底消除路由反噬，同时辅以上下文修剪进一步削减输入 Token。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "单纯交给第三方黑盒路由而不治理长历史上下文膨胀，无法精准对齐自身业务的成本与延迟 SLA。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "下列哪一项属于原书提到的“超越动态模型切换”的上下文与多智能体资源优化技术？",
-            "options": [
-              "A. 对每条历史消息都原封不动拼接到 Prompt 末尾",
-              "B. 上下文修剪与摘要（Contextual Pruning & Summarization）以及多智能体中的成本敏感探索（将通信成本与计算成本一并优化）",
-              "C. 禁止智能体使用任何外部工具以节省代码量",
-              "D. 将所有边缘设备任务强制转移到单核 CPU 串行执行"
+            "kind": "scenario",
+            "title": "高并发旅行规划 Agent 的分层算力与高可用设计",
+            "context": "一款面向大众的旅行规划 Agent 需要先综合用户预算、签证与多城市路线做高层行程规划，再调用 15 次外部 API 查机票、查酒店、查天气；近期高峰期主模型偶发限流 429 导致整条规划链路失败。",
+            "constraints": [
+              "含规划与 15 次工具调用",
+              "高峰期主模型偶发 429",
+              "需严控单次规划成本"
             ],
-            "answer_index": 1,
-            "explanation": "上下文修剪与摘要直接降低输入 Token 推理成本，成本敏感探索则在多智能体协作中同步优化通信与计算开销。"
+            "question": "最兼顾成本、质量与 SLA 的架构组合是哪一项？",
+            "options": [
+              "A. 全程 16 步统一使用最强推理模型，遇到 429 时直接向用户报错请明天再试",
+              "B. 全部 16 步统一降级为最小模型，且关闭外部工具调用让模型凭记忆编造航班价格",
+              "C. 分层路由 + 顺序回退：高层多步行程规划交由强推理模型，15 次重复查价工具调用交由轻量快速模型，并为两档模型均配置有序备用回退列表"
+            ],
+            "answer_index": 2,
+            "explanation": "分层路由把好钢用在刀刃上（强模型做规划、轻量模型跑工具），顺序模型回退则在高峰限流时无缝兜底保 SLA。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "15 次简单工具调用全用强模型成本极高，且缺乏回退机制会导致高峰期可用性雪崩。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "关闭实时查价工具会让模型编造虚假机票与酒店价格，严重损害核心业务可用性。"
+              },
+              {
+                "verdict": "best",
+                "detail": "完整结合了分层模型路由与顺序模型回退：质量、成本、延迟与高峰期 SLA 四者兼得。"
+              }
+            ]
           }
         ]
       }

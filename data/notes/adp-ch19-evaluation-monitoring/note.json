@@ -5,7 +5,14 @@
   "tl_dr": "智能体的概率性与动态环境特性决定了传统单元通过/失败测试远远不够：需建立涵盖响应语义评估、延迟/Token 持久化监控、LLM-as-a-Judge 细粒度评分、智能体执行轨迹（Trajectory）6 大比对指标、Google ADK 三态评测体系（Web UI / pytest / CLI）以及面向高风险企业场景的“高级承包商（Contractors）”四支柱合约框架。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2019_%20Evaluation%20and%20Monitoring",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Evaluation", "Monitoring", "LLM-as-a-Judge", "Google ADK", "Agent Trajectory"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Evaluation",
+    "Monitoring",
+    "LLM-as-a-Judge",
+    "Google ADK",
+    "Agent Trajectory"
+  ],
   "reading_minutes": 12,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,28 +48,39 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（5 大核心板块）",
+      "nav_label": "全章深度拆解（评估范式 · 轨迹审计 · 高级承包商）",
       "payload": {
         "items": [
           {
-            "title": "19.1 评估方法对比：从精确匹配陷阱到 LLM-as-a-Judge",
-            "summary": "简单的字符串精确匹配会把语义完全等价的 `\"The capital of France is Paris.\"` 与 `\"Paris is the capital of France.\"` 误判为 `0.0` 分。生产级评估需要引入 Levenshtein/Jaccard 字符串相似度、Embedding 余弦语义相似度、RAG 忠实度/相关性指标、延迟与 Token 持久化监控（Prometheus/BigQuery/Datadog），以及面向主观品质的 LLM-as-a-Judge。",
+            "title": "1. 评估方法对比：从精确匹配陷阱到 LLM-as-a-Judge",
+            "summary": "简单的字符串精确匹配会把语义完全等价的 `\"The capital of France is Paris.\"` 与 `\"Paris is the capital of France.\"` 误判为 `0.0` 分。生产级评估需要引入 Levenshtein/Jaccard 字符串相似度、Embedding 余弦语义相似度、RAG 忠实度/相关性指标、延迟与 Token 持久化监控（如 `LLMInteractionMonitor` 接入真实 API Tokenizer 并写入 Prometheus/BigQuery/Datadog），以及面向主观品质的 LLM-as-a-Judge。",
             "table": {
-              "headers": ["评估方法", "核心优势", "主要局限"],
+              "headers": [
+                "评估方法",
+                "核心优势",
+                "主要局限"
+              ],
               "rows": [
-                ["人工评估（Human Evaluation）", "能捕捉极其细微的语义与行为瑕疵", "难以规模化、成本高、耗时长且受主观因素影响"],
-                ["LLM-as-a-Judge", "标准一致、高效、可大规模自动化定性评估", "容易忽略中间推理步骤，且上限受限于评审模型自身能力"],
-                ["自动化客观指标（Automated Metrics）", "高扩展、低成本、结果完全客观可复现", "难以完整衡量开放式生成与复杂协作能力"]
+                [
+                  "人工评估（Human Evaluation）",
+                  "能捕捉极其细微的语义与行为瑕疵",
+                  "难以规模化、成本高、耗时长且受主观因素影响"
+                ],
+                [
+                  "LLM-as-a-Judge",
+                  "标准一致、高效、可大规模自动化定性评估",
+                  "容易忽略中间推理步骤，且上限受限于评审模型自身能力"
+                ],
+                [
+                  "自动化客观指标（Automated Metrics）",
+                  "高扩展、低成本、结果完全客观可复现",
+                  "难以完整衡量开放式生成与复杂协作能力"
+                ]
               ]
             }
           },
           {
-            "title": "19.2 实战代码：Token 消耗监控与 Gemini LLM-as-a-Judge 评分器",
-            "summary": "原书给出了 `LLMInteractionMonitor` 跟踪输入/输出 Token（生产环境需替换为真实 API Tokenizer 计费统计），以及完整的 `LLMJudgeForLegalSurvey` 实战类：通过五维 1–5 分量表（清晰精确性、中立无偏见、相关性、完整性、受众适配度）+ `temperature=0.2` + `response_mime_type=\"application/json\"` 输出结构化评分、理由、改进清单与推荐动作。",
-            "code": "import google.generativeai as genai, json\n\nclass LLMJudgeForLegalSurvey:\n    def __init__(self, model_name: str = \"gemini-1.5-flash-latest\", temperature: float = 0.2):\n        self.model = genai.GenerativeModel(model_name)\n        self.temperature = temperature\n\n    def judge_survey_question(self, survey_question: str) -> dict | None:\n        prompt = f\"{LEGAL_SURVEY_RUBRIC}\\n---\\n**LEGAL SURVEY QUESTION:**\\n{survey_question}\\n---\"\n        resp = self.model.generate_content(\n            prompt,\n            generation_config=genai.types.GenerationConfig(\n                temperature=self.temperature,\n                response_mime_type=\"application/json\",\n            ),\n        )\n        if not resp.parts:\n            return None  # 被安全过滤器拦截时检查 resp.prompt_feedback.safety_ratings\n        return json.loads(resp.text)  # 包含 overall_score, rationale, detailed_feedback, concerns, recommended_action"
-          },
-          {
-            "title": "19.3 智能体轨迹（Trajectory）、多智能体协同评估与 Google ADK 三通道",
+            "title": "2. 智能体轨迹（Trajectory）、多智能体协同评估与 Google ADK 三通道",
             "summary": "由于智能体行为具概率性，评估必须深入“轨迹”（工具选择与调用序列）。Google ADK 提供两类标准化评测文件与三种执行方式：单会话单元测试用 JSON `test` 文件（配 `test_config.json`），复杂多轮集成测试用 `evalset` 文件；支持 `adk web` 交互式录制评测、`pytest` 调用 `AgentEvaluator.evaluate` 接入 CI/CD、以及 `adk eval` CLI 自动化批量回归。",
             "points": [
               "轨迹比对 6 大指标：Exact Match（高风险场景严格一致）、In-Order Match（顺序正确，允许额外步骤）、Any-Order Match（不限顺序，允许额外步骤）、Precision（预测动作相关性）、Recall（关键必要动作覆盖率）、Single-Tool Use（检验特定工具是否被调用）",
@@ -70,7 +88,7 @@
             ]
           },
           {
-            "title": "19.4 从普通智能体演进到“高级承包商（Advanced Contractors）”",
+            "title": "3. 从普通智能体演进到“高级承包商（Advanced Contractors）”",
             "summary": "针对简短模糊提示词在企业级高风险生产环境过于脆弱的问题（Agent Companion, Gulli et al.），原书提出借鉴法律服务协议的“承包商”模型，以四大支柱构建确定性与可问责性：",
             "points": [
               "支柱 1 正式化合约（Formalized Contract）：作为任务唯一事实来源（SSOT），精确约定可交付物格式（如 20 页 Q1 欧区销售 PDF + 5 张图表）、允许数据源、工作范围、计算成本与截止时间",
@@ -80,7 +98,7 @@
             ]
           },
           {
-            "title": "19.5 At a Glance 速览法则、工程坑与原书参考文献",
+            "title": "4. At a Glance 速览法则、工程坑与原书参考文献",
             "summary": "What：智能体在动态环境中易出现概念漂移、工具误调与目标偏离；Why：通过指标监控 + 轨迹比对 + LLM-as-a-Judge + ADK CI/CD 评测 + 承包商正式合约建立持续质量防线；Rule of Thumb：适用于线上生产环境、版本 A/B 对比、受监管合规审计及需评估复杂工具调用链与主观质量的场景。",
             "tip": "工程避坑：（1）生产环境延迟与 Token 数据绝不能只 `print` 到控制台，必须持久化到时序库（Prometheus/InfluxDB）、数仓（BigQuery/PostgreSQL）或可观测平台（Datadog/Grafana Cloud）以支持趋势与漂移告警；（2）使用 LLM-as-a-Judge 时需防范被安全策略静默拦截（检查 `response.parts` 与 `safety_ratings`）并保持低温（如 `0.2`）确保打分稳定。",
             "links": [
@@ -115,58 +133,177 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步精讲（Gemini LLM-as-a-Judge）",
+      "payload": {
+        "summary": "原书通过 `LLMJudgeForLegalSurvey` 实战类展示如何落地可复现的 LLM-as-a-Judge：结合五维 1–5 分量表（清晰精确性、中立无偏见、相关性、完整性、受众适配度）+ 低温配置 + 强制 JSON MIME 类型 + 安全拦截防御检查，输出结构化评分、理由、改进清单与推荐动作。",
+        "tabs": [
+          {
+            "id": "gemini-judge",
+            "label": "Gemini · LLM-as-a-Judge 结构化评分器",
+            "language": "python",
+            "code": "import google.generativeai as genai, json\n\nclass LLMJudgeForLegalSurvey:\n    def __init__(self, model_name: str = \"gemini-1.5-flash-latest\", temperature: float = 0.2):\n        self.model = genai.GenerativeModel(model_name)\n        self.temperature = temperature\n\n    def judge_survey_question(self, survey_question: str) -> dict | None:\n        prompt = f\"{LEGAL_SURVEY_RUBRIC}\\n---\\n**LEGAL SURVEY QUESTION:**\\n{survey_question}\\n---\"\n        resp = self.model.generate_content(\n            prompt,\n            generation_config=genai.types.GenerationConfig(\n                temperature=self.temperature,\n                response_mime_type=\"application/json\",\n            ),\n        )\n        if not resp.parts:\n            return None  # 被安全过滤器拦截时检查 resp.prompt_feedback.safety_ratings\n        return json.loads(resp.text)  # 包含 overall_score, rationale, detailed_feedback, concerns, recommended_action",
+            "steps": [
+              {
+                "title": "Step 1 · 低温评审模型初始化",
+                "lines": [
+                  3,
+                  6
+                ],
+                "note": "默认采用高性价比的 gemini-1.5-flash-latest 并设置 temperature=0.2，在保证打分稳定可复现的同时降低大批量回归评测成本。"
+              },
+              {
+                "title": "Step 2 · 注入五维量表并强制 JSON 输出",
+                "lines": [
+                  8,
+                  16
+                ],
+                "note": "将包含 5 项 1–5 分维度的 LEGAL_SURVEY_RUBRIC 与待评文本拼接，通过 response_mime_type='application/json' 约束结构化输出，避免正则解析脆弱性。"
+              },
+              {
+                "title": "Step 3 · 安全拦截防御检查与结果解析",
+                "lines": [
+                  17,
+                  19
+                ],
+                "note": "工程避坑：评测高敏法律/合规语料时可能触发模型安全过滤器返回空 parts；先判空并检查 safety_ratings，再安全解析 overall_score 与 recommended_action 等字段。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "易混淆",
+            "front": "轨迹比对的 `Exact Match`、`In-Order Match` 和 `Any-Order Match` 分别适用什么严格度？",
+            "back": "Exact Match 要求工具调用序列一字不差（高风险零容错场景）；In-Order Match 要求关键步骤按预定顺序出现，但允许夹杂额外辅助步骤；Any-Order Match 不限制顺序且允许额外步骤。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "架构选型",
+            "front": "面向生产级智能体的自动化评测体系，为什么需要区分“单会话单元测试”与“多轮集成回归集”，并同步纳入 CI/CD 门禁？",
+            "back": "单会话单元测试面向开发期快速验证核心指令与单步工具行为；多轮集成回归集覆盖跨轮状态保持、多智能体交接与长尾边界；将二者叠加轨迹断言纳入 CI/CD 门禁，才能防住提示词或模型微调引发的静默退化。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "核心机制",
+            "front": "高级承包商（Advanced Contractors）架构的四大支柱是什么？其中“动态协商”解决什么痛点？",
+            "back": "四大支柱：1) 正式化合约（SSOT）；2) 动态协商与反馈；3) 以质量为中心的迭代自检；4) 子合约层次分解。动态协商让承包商在动工前主动暴露歧义与权限障碍（如缺数据库凭证），把昂贵失败消灭在启动前。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "工程避坑",
+            "front": "在生产环境落地 LLM-as-a-Judge 与运行期监控时，最常见的两个工程盲区是什么？",
+            "back": "1) 仅评最终文本易忽略中间推理与工具轨迹，且评审模型可能因高随机性或安全策略拦截返回空结果（需设低温稳定评分并做好空响应兜底）；2) 延迟、Token 与错误率不能只打印在本地日志，必须持久化接入监控告警平台以捕获概念漂移与死循环成本飙升。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在评估智能体工具调用轨迹（Trajectory）时，如果业务场景允许智能体多执行一些辅助步骤，但要求核心关键动作必须按预定先后顺序完成，应选用哪种比对指标？",
+            "kind": "concept",
+            "question": "在评估智能体工具调用轨迹（Trajectory）时，如果业务允许智能体多调用一些辅助查询工具，但要求核心关键动作必须严格按预定先后顺序完成，应选用哪项指标？",
             "options": [
               "A. Exact Match（精确匹配）",
               "B. In-Order Match（按序匹配）",
-              "C. Single-Tool Use（单工具使用）",
-              "D. 简单字符串 `==` 匹配"
+              "C. Any-Order Match（任意顺序匹配）",
+              "D. Single-Tool Use（单工具使用）"
             ],
             "answer_index": 1,
-            "explanation": "In-Order Match 要求正确动作按预定顺序出现且允许夹杂额外步骤；Exact Match 不允许任何多余步骤，Any-Order Match 不限制顺序。"
+            "explanation": "In-Order Match 要求正确动作按预定顺序出现且允许夹杂额外步骤；Exact Match 不允许任何多余步骤，Any-Order Match 不限制先后顺序。"
           },
           {
             "id": "q2",
-            "question": "对比 Human Evaluation、LLM-as-a-Judge 与 Automated Metrics 三种评估方法，以下哪项描述最准确？",
+            "kind": "concept",
+            "question": "对比人工评估（Human Evaluation）、LLM-as-a-Judge 与自动化客观指标（Automated Metrics）三种评估方法，以下哪项权衡判断最准确？",
             "options": [
-              "A. LLM-as-a-Judge 既一致又可扩展，但可能忽略中间推理步骤且受限于评审模型自身能力",
-              "B. 人工评估最容易扩展且成本最低",
-              "C. 自动化客观指标能够完美衡量所有主观有用性与复杂多智能体协作能力",
-              "D. 精确字符串匹配可以直接替代语义相似度评估"
+              "A. LLM-as-a-Judge 兼具一致性与高扩展性，但容易忽略中间推理步骤且上限受限于评审模型自身能力",
+              "B. 自动化客观指标（如字符串精确匹配）虽成本低，但已足以完整评估开放式生成与多智能体协作质量",
+              "C. 人工评估成本最高且难以规模化，但其捕捉细微语义与行为瑕疵的能力不如自动化客观指标",
+              "D. LLM-as-a-Judge 必须将采样温度调至 1.0 以上才能保证跨批次评分的严格一致性"
             ],
             "answer_index": 0,
-            "explanation": "原书对比表明确指出 LLM-as-a-Judge 的优势是一致、高效、可扩展，劣势是易忽略中间步骤并受限于 LLM 本身能力。"
+            "explanation": "人工评估细腻但难扩展；自动化指标客观高效但难测开放复杂能力；LLM-as-a-Judge 一致且可扩展，但易忽略中间步骤并受限于评审模型能力。"
           },
           {
             "id": "q3",
-            "question": "Google ADK 支持哪三种方式执行智能体评估，且 `test` 文件与 `evalset` 文件分别适用于什么场景？",
+            "kind": "scenario",
+            "title": "差旅多智能体系统 CI/CD 回归测试体系建设",
+            "context": "团队的差旅规划系统包含航班、酒店、天气 3 个子智能体。上次迭代后最终回复看起来很流畅，但上线后发现航班日期传给酒店 Agent 时错位、且偶发反复调用租车搜索陷入死循环，导致 Token 费用飙升 4 倍。",
+            "constraints": [
+              "多智能体交接易错位",
+              "防工具调用死循环",
+              "需接入自动化 CI/CD"
+            ],
+            "question": "最应优先落地的评估与监控改造方案是哪一项？",
             "options": [
-              "A. 仅支持人工在控制台肉眼查看日志",
-              "B. 支持 `adk web`（交互式 UI）、`pytest`（编程集成 CI/CD）与 `adk eval`（命令行自动化）；`test` 文件适合开发期单会话快速单元测试，`evalset` 适合复杂多轮集成测试",
-              "C. `test` 文件只用于多智能体压测，`evalset` 只用于单句问答",
-              "D. ADK 仅支持 Java JUnit，不支持 Python pytest"
+              "A. 只在 CI 中对最终自然语言回复做精确字符串相等断言",
+              "B. 构建多轮集成评测集并接入自动化 CI/CD 门禁，叠加工具轨迹比对（审计交接参数与防循环）以及持久化的 Token/延迟监控告警",
+              "C. 取消自动化测试，改为每次发版前由测试团队人工抽测 5 条对话记录"
             ],
             "answer_index": 1,
-            "explanation": "ADK 通过三通道覆盖交互调试、CI/CD 集成与自动回归，并以单会话 `test` 文件和多会话 `evalset` 文件分层管理测试用例。"
+            "explanation": "最终回复流畅不代表中间轨迹健康；必须通过多轮集成评测集 + CI 轨迹断言审计工具与多智能体交接，并持久化监控 Token 与延迟以第一时间捕获死循环。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "字符串精确匹配既会因等价表述产生大量误报，又完全看不到中间交接错位和死循环调用问题。"
+              },
+              {
+                "verdict": "best",
+                "detail": "直击痛点：多轮评测集与轨迹断言纳入 CI/CD 门禁守住回归质量，配合持久化 Token/延迟监控及时阻断死循环与费用飙升。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "人工抽测 5 条既不可扩展，也极难稳定复现偶发的多智能体交接错位与循环故障。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "在“从智能体到高级承包商（Contractors）”的四大支柱中，“动态协商与反馈生命周期”核心解决什么痛点？",
-            "options": [
-              "A. 强制要求智能体跳过需求澄清立刻输出草稿",
-              "B. 让承包商在执行前主动审查正式合约，指出缺失权限（如无法访问专有数据库）、歧义或风险并与用户协商替代方案，将昂贵失败消灭在启动前",
-              "C. 用更便宜的模型替换所有单元测试",
-              "D. 自动向客户发送商业发票"
+            "kind": "scenario",
+            "title": "企业级季度财报自动生成 Agent 频繁返工治理",
+            "context": "企业让智能体根据一句简短 Prompt“帮我生成 Q1 欧区销售分析报告”自主执行，结果经常跑到一半才发现缺少专有数据库权限、图表格式不符合规要求，白白消耗大量算力且交付物不可用。",
+            "constraints": [
+              "交付格式严格",
+              "依赖专有数据源权限",
+              "拒绝盲目算力浪费"
             ],
-            "answer_index": 1,
-            "explanation": "动态协商把单向模糊指令变成双向对齐协议，在正式投入算力执行前提前消除歧义与资源阻塞风险。"
+            "question": "借鉴本章“高级承包商（Contractors）”架构，最核心的改进举措是？",
+            "options": [
+              "A. 强制要求智能体降低首字延迟，先在 3 秒内快速输出一版草稿再让用户反复修改",
+              "B. 把任务拆分给 10 个随机自由协作的子智能体，不设统一验收标准",
+              "C. 引入正式化合约（SSOT 明确交付物与数据源）+ 执行前动态协商（前置暴露缺失权限与歧义）+ 质量导向迭代自检（全过关再交付）"
+            ],
+            "answer_index": 2,
+            "explanation": "高级承包商模式用正式化合约消除需求模糊，用动态协商在启动前解决权限阻塞，用迭代自检保障最终交付质量。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "高风险企业交付追求的是确定性与质量达标而非首字低延迟，盲目快出残次草稿只会加剧返工。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "缺乏正式合约与清晰子合约边界的多智能体协作只会增加冲突与算力消耗，无法解决权限缺失和格式不合规问题。"
+              },
+              {
+                "verdict": "best",
+                "detail": "完整落地高级承包商核心支柱：合约固化 SSOT、动态协商把权限阻塞消灭在启动前、质量自检确保交付物一次达标。"
+              }
+            ]
           }
         ]
       }

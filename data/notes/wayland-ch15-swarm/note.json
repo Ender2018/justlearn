@@ -90,54 +90,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "为什么工业级 Swarm 架构普遍放弃“纯去中心化”，转向 Lead-based（主从事件驱动）结构？",
+            "back": "纯去中心化只在低耦合的模块化任务上表现好；一旦撞上无法自然拆分的全局难题（如多 Agent 共同修复同一个核心 Bug），缺乏统筹会导致互相覆盖踩踏。引入 Lead 协调层负责规划、验收、动态增派与收敛兜底，才能稳定落地。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "架构权衡",
+            "front": "Lead-based Swarm 中，Worker 复用（idle → reassign）与低成本文件质检带来什么工程收益？",
+            "back": "Worker 完成子任务后不直接销毁，而是保留工作笔记进入空闲态等待 Lead 验收：Lead 先用零 LLM Token 的文件读取检查产出覆盖度，不达标直接打回重写，达标则就地复派后续相关任务，省去重新创建与重建上下文的开销。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "模式对比",
+            "front": "Swarm 里的“共享 Workspace 广播”与“P2P 私信”各自适合什么协作场景？",
+            "back": "共享 Workspace 像公开频道（一对多增量广播），适合分享“不确定谁会用得上但全局重要”的新发现，且必须增量读取防上下文爆炸；P2P 像点对点私信（一对一精确通信），适合明确的定向请求或协作委派。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "人机协同",
+            "front": "Swarm 模式中的“实时 HITL（人机介入）”与传统工作流的事后审批有何本质区别？",
+            "back": "在 Lead 的事件循环中，人类输入与 Worker 空闲、任务完成、定期检查点处于同等一等事件地位。用户无需等整个流程跑完，随时可以中途插话纠正方向、补充约束或直接覆盖 Lead 的计划决策。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "Anthropic 16 个 Agent 写 C 编译器的实验中，纯去中心化架构在什么场景下出现了互相踩踏崩溃？",
+            "kind": "concept",
+            "question": "大型并行 Agent 编码实验（如多 Agent 协同开发编译器）表明，纯去中心化 Swarm 在哪类问题上最容易失效？",
             "options": [
-              "A. 各自独立实现互不耦合的 C 语言基础特性时",
-              "B. 面对无法自然拆分的单体全局问题（如编译 Linux 内核撞上同一个 ABI Bug）时",
-              "C. 编写 README 文档时"
+              "A. 并行编写互不耦合的独立模块或孤立的单元测试文件时",
+              "B. 面对无法自然拆分的全局耦合问题（如多个 Agent 撞上同一个底层架构缺陷）时，缺乏统一协调会导致互相覆盖代码与重复踩踏",
+              "C. 当每个 Worker 拥有独立文件目录且任务验收标准完全明确时"
             ],
             "answer_index": 1,
-            "explanation": "纯去中心化适合低耦合模块化任务，一旦撞上需要全局协调的单体难题就会互相覆盖，必须引入 Lead 协调层。"
+            "explanation": "去中心化适合低耦合的独立特性并行，一旦涉及强耦合全局状态就必须由 Lead 协调层统筹边界与冲突。"
           },
           {
             "id": "q2",
-            "question": "在 Swarm 模式中，为什么 Worker 读取共享 Workspace 数据必须采用“增量读取”而不是每轮全量读取？",
+            "kind": "concept",
+            "question": "在 Swarm 模式中，为什么 Worker 读取共享 Workspace 时必须采用“增量读取（只拉取上次之后的新条目）”，而不是每轮全量读取？",
             "options": [
-              "A. 防止多个 Agent 持续发布数据后，每个 Worker 每轮都把全量历史塞进上下文导致 Token 爆炸",
-              "B. 因为 Redis 每次只能返回 1 条记录",
-              "C. 因为旧数据会自动变成乱码"
+              "A. 避免多个 Worker 持续发布发现后，所有 Agent 每轮都把全量历史重复灌入上下文，导致 Token 爆炸与注意力稀释",
+              "B. 因为共享 Workspace 只能保留最新 1 条数据，历史数据在写入后会被立刻清空",
+              "C. 因为全量读取会导致所有 Worker 失去点对点私信的通信能力"
             ],
             "answer_index": 0,
-            "explanation": "只拉取上次读取之后的新条目，既能实现信息扩散又守住上下文预算。"
+            "explanation": "增量读取既实现了群体发现的实时扩散，又将上下文消耗控制在可控线性范围内。"
           },
           {
             "id": "q3",
-            "question": "Lead Agent 在 Swarm 中通过 `file_read` 验证 Worker 产出的核心工程好处是？",
+            "kind": "scenario",
+            "title": "深度投研 Swarm 的上下文膨胀与敷衍产出治理",
+            "context": "团队用 6 个并行 Worker 做跨行业深度尽调。上线后发现两个严重问题：一是每个 Worker 每轮都拉取全量共享笔记导致第 4 轮就 Token 爆表；二是有 Worker 搜不到资料就草草写两句话交差，Lead 却在毫不知情的情况下直接进入最终汇总。",
+            "constraints": ["控制共享信息 Token 消耗", "低成本拦截敷衍产出", "尽量复用已有调研上下文"],
+            "question": "最符合 Lead-based Swarm 最佳实践的改进方案是什么？",
             "options": [
-              "A. 零 LLM Token 成本即可完成基础内容覆盖度检查，发现敷衍产出立即打回 RETRY",
-              "B. 可以绕过所有文件权限",
-              "C. 能把 Markdown 自动编译成机器码"
+              "A. 彻底取消共享 Workspace 禁止 Worker 互通信息，并在最终汇总前再启动 6 个高配评估 Agent 逐一重写每份报告",
+              "B. 共享 Workspace 改为增量拉取；Worker 完成后保留上下文进入空闲态，由 Lead 用零 Token 的文件读取先做覆盖度质检，单薄则打回重写，达标则就地复派后续分析任务",
+              "C. 强制规定每个 Worker 必须连续运行满 15 轮才允许提交结果，不再由 Lead 介入检查"
             ],
-            "answer_index": 0,
-            "explanation": "低成本/零成本的确定性验收能防止 Worker 敷衍交差，又不显著推高协调费用。"
+            "answer_index": 1,
+            "explanation": "增量读取守住上下文预算，零 Token 文件质检防止敷衍交差，空闲态复用则省去了反复重启和重构上下文的成本。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "取消共享信息会丧失群体协同发现的优势，而全量用高配 Agent 重写会成倍推高成本。"
+              },
+              {
+                "verdict": "best",
+                "detail": "同时以极低成本解决了共享上下文爆炸、敷衍产出漏检和 Worker 重复冷启动三大核心问题。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "拉长强制轮次可能让部分 Worker 多搜一点信息，但容易引发原地空转烧钱，且依然缺少客观验收机制。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "关于 Swarm 中“共享 Workspace”和“P2P Mailbox”的分工，以下最准确的描述是？",
+            "kind": "scenario",
+            "title": "长耗时多 Agent 调研中的动态纠偏需求",
+            "context": "一个耗时 15 分钟的竞品深研任务启动 3 分钟后，业务方在实时进度流中发现 Agent 团队把重心放错了产品线（研究了旧版硬件而非新版 SaaS），希望立刻叫停旧方向、增派 2 名 Agent 专注新方向，而不用作废重跑。",
+            "constraints": ["支持中途动态改计划", "支持实时增派/复派 Agent", "人类可随时介入纠偏"],
+            "question": "哪种编排架构能够原生满足这一业务诉求？",
             "options": [
-              "A. 二者完全一样，随便选一个",
-              "B. Workspace 是一对多广播（像公开频道，共享未知消费者的新发现），P2P 是一对一私信（精确请求/委派）",
-              "C. Workspace 只能存图片，P2P 只能存数字"
+              "A. 静态 DAG 工作流：启动前锁定全部节点与依赖，等 15 分钟全部跑完后再由人工决定是否从头重跑",
+              "B. 纯线性提示词链：将调研步骤拆成 10 步串行调用，每步结束后等待人工点击确认",
+              "C. Lead-based Swarm：将人类输入接入 Lead 事件循环，随时触发改计划、复派空闲 Worker 或动态拉起新 Worker，配合定期检查点持续回报进展"
             ],
-            "answer_index": 1,
-            "explanation": "广播与点对点互补，分别对应群体信息素扩散与定向任务协同。"
+            "answer_index": 2,
+            "explanation": "当任务需要运行时动态调整计划、增派人手和实时人机介入时，事件驱动的 Lead-based Swarm 是天然匹配的架构。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "静态 DAG 结构在启动前固定，无法中途改计划和增派人手，等待 15 分钟后再重跑浪费严重。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "每步人工确认虽然能纠偏，但丧失了多 Agent 并行探索的吞吐优势，且高频人工卡点极大拖慢效率。"
+              },
+              {
+                "verdict": "best",
+                "detail": "人类输入作为 Lead 事件循环的一等事件，支持零重跑动态改向与弹性扩缩 Worker，兼顾并行效率与可控性。"
+              }
+            ]
           }
         ]
       }

@@ -167,54 +167,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "为什么企业级 AI Agent 应采用声明式策略引擎（如 OPA/Rego）替代散落在业务代码中的硬编码权限判断？",
+            "back": "硬编码规则散落各处，每次安全策略变更都要改代码并走完整 CI/CD 发版，且缺乏统一审计；声明式策略集中管理、启动预编译、支持文件热更新、内置灰度与版本哈希审计，实现策略与业务彻底解耦。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "安全治理",
+            "front": "编写声明式访问策略时，为什么必须贯彻“默认拒绝（Default Deny）”并用单条决策规则的 `else` 链实现“拒绝优先”？",
+            "back": "默认拒绝保证未匹配任何规则的未知场景自动拦截；而在 OPA 等引擎中，若 allow 与 deny 分别对同一完整决策规则赋值且同时命中，会抛出冲突错误（eval_conflict_error）而非自动选 deny，必须用单条规则 `else` 链首检拒绝集合。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "生产避坑",
+            "front": "在包含灰度强制拦截（Canary Enforce）的生产系统中，为什么一旦策略求值报错就必须采用 `FailClosed`（默认拒绝）？",
+            "back": "当错误处理早于灰度有效模式计算（或编译失败无可用策略）时，若配置为 `FailOpen`，本应被强制拦截的高危请求会因求值报错被意外放行。只要集群中存在 enforce 流量，就必须全局坚持 `FailClosed`。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "灰度发布",
+            "front": "如何将一条高风险 Agent 安全策略平滑上线到生产全量流量，并确保误杀时能秒级止血？",
+            "back": "遵循“离线单测 → 全量 `dry-run` 观测差异指标（评估若 enforce 会拦下多少请求）→ 按用户/Agent 稳定哈希 Canary 灰度放量（10%→50%→100%）”，同时配置最高优先级的紧急开关（Kill Switch）一键切回 `dry-run`。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Rego 策略中，为什么必须使用单条 `decision` 规则的 `else` 链优先检查 `count(deny) > 0`，而不能分别写独立的 allow 和 deny `decision` 规则？",
+            "kind": "concept",
+            "question": "在 OPA/Rego 声明式策略中，如果分别写两条独立的完整决策规则（一条赋值为允许、一条赋值为拒绝），当某个请求同时满足两条规则的条件时会发生什么？",
             "options": [
-              "A. 因为 Rego 不支持写超过一条规则",
-              "B. `decision` 是完整规则，若 allow 和 deny 同时匹配并赋不同值，OPA 会直接报 `eval_conflict_error` 而不是自动选 deny；在 `fail_closed: false` 时甚至会意外放行",
-              "C. `else` 链只是为了让代码行数更少"
+              "A. 引擎会因同一完整规则被赋予不同值而抛出求值冲突错误（eval_conflict_error），而不是自动选择拒绝；若错误策略为 FailOpen 甚至会导致意外放行",
+              "B. 引擎会自动按安全优先原则采纳拒绝结果，并静默忽略允许规则",
+              "C. 引擎按代码书写顺序用后一条规则的结果覆盖前一条规则"
             ],
-            "answer_index": 1,
-            "explanation": "OPA 对完整规则的冲突直接报错。将所有拒绝原因收集到 `deny` 集合并在 `else` 链首分支检查，才能确保 deny 真正拥有最高优先级。"
+            "answer_index": 0,
+            "explanation": "OPA 对完整规则的多值冲突直接报错。将所有拒绝原因汇总进 deny 集合并在单条决策规则的 else 链首分支检查，才能真正落实 Deny-First。"
           },
           {
             "id": "q2",
-            "question": "在 Shannon 现有的 `Evaluate` 执行顺序下，为什么只要配置中有部分请求通过 Canary 进入 `enforce`，就必须把 `fail_closed` 设为 `true`？",
+            "kind": "concept",
+            "question": "为策略引擎增加内存 LRU 决策缓存以降低评估延迟时，缓存键（Cache Key）设计最需要关注哪项原则？",
             "options": [
-              "A. 因为 Shannon 先在步骤 3 按 `fail_closed` 处理求值错误，后在步骤 5 计算灰度有效模式；若 `fail_closed` 为 false，本该被 enforce 的请求在出错时会被放行",
-              "B. 因为 `fail_closed: false` 会禁用热更新",
-              "C. 因为 OPA 不支持 `fail_closed: false`"
+              "A. 仅使用用户 ID 作为缓存键即可，同一用户在 TTL 窗口内的所有请求共享同一决策",
+              "B. 必须覆盖环境（dev/prod）、预算、执行模式等全部决策维度，同时对查询文本做哈希、对浮点复杂度截断精度，防止跨环境越权复用或浮点微差击穿缓存",
+              "C. 必须将完整原始查询明文直接拼进缓存键，避免任何哈希摘要带来的碰撞风险"
             ],
-            "answer_index": 0,
-            "explanation": "错误处理不区分灰度有效模式时，全局 `fail_closed: true` 是保证 enforce 路径不会因报错绕过的必要兜底。"
+            "answer_index": 1,
+            "explanation": "缓存键遗漏环境或预算字段会导致 dev 宽松决策被 prod 复用而越权；截断浮点精度与哈希查询则兼顾了缓存命中率与内存占用。"
           },
           {
             "id": "q3",
-            "question": "在 `decisionCache.makeKey` 构造决策缓存键时，为什么要包含 `Environment` 并将 `ComplexityScore` 格式化为 `%.2f`？",
+            "kind": "scenario",
+            "title": "新安全策略直接全量上线引发误杀与回滚缓慢",
+            "context": "安全团队编写了一批拦截高危 SQL 与敏感路径读取的 Agent 策略，直接全量开启 `enforce` 上线后，导致 25% 的正常数据分析任务被误杀，而走业务代码回滚需要 40 分钟 CI/CD 流程。",
+            "constraints": ["秒级应急止血", "上线前量化误杀率", "无需重启服务即可更新策略"],
+            "question": "应建立怎样的策略发布与应急治理体系？",
             "options": [
-              "A. 仅为了方便打印日志",
-              "B. 包含 `Environment` 防止 dev 宽松决策被 prod 复用导致越权；`%.2f` 避免浮点数微小精度差异频繁击穿缓存",
-              "C. 因为 Go 的 `fmt.Sprintf` 强制要求两个参数"
+              "A. 放弃在线策略拦截，所有涉及数据库或文件的 Agent 任务一律交由安全团队人工审批",
+              "B. 将策略引擎错误策略全局设为 `FailOpen`，并在业务代码中硬编码白名单绕过规则",
+              "C. 启用策略热更新，走“本地单测 → `dry-run` 观察差异指标 → 按稳定哈希 Canary 灰度放量”的发布节奏，并内置最高优先级的紧急开关一键退回 `dry-run`"
             ],
-            "answer_index": 1,
-            "explanation": "缓存键必须覆盖所有影响决策的维度，同时对查询做哈希、对浮点数做精度截断，才能兼顾正确性与命中率。"
+            "answer_index": 2,
+            "explanation": "热更新 + dry-run 差异观测 + Canary 灰度 + Kill Switch 构成了企业级策略治理的标准安全发布闭环。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "全人工审批会彻底摧毁 Agent 的自动化效率，且无法应对高并发常态化治理需求。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "FailOpen 会制造严重安全绕过漏洞，在业务代码里硬编码白名单又退回到了难以维护与审计的旧困境。"
+              },
+              {
+                "verdict": "best",
+                "detail": "事前靠单测和 dry-run 指标暴露误杀，事中靠灰度控制爆炸半径，事后靠 Kill Switch 秒级止血，完全满足所有约束。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "生产环境新策略灰度上线后突然发现大面积误杀，在 `determineEffectiveMode` 的 6 级优先级中，最快且最高优先级的止血手段是什么？",
+            "kind": "scenario",
+            "title": "金融场景下策略审计追溯与用户隐私保护的平衡",
+            "context": "某金融客户要求记录每一次 Agent 策略决策的完整审计日志以应对合规检查，能够回溯“当时生效的是哪版策略、为何拦截”；但隐私合规官严禁在集中日志平台中明文存储用户的业务提问原文。",
+            "constraints": ["可回溯生效策略版本", "严禁明文落盘用户提问", "区分灰度与强制执行模式"],
+            "question": "以下哪种审计日志设计最满足合规与隐私双重要求？",
             "options": [
-              "A. 修改 Go 源码并重新走 CI/CD 发布",
-              "B. 将 `emergency_kill_switch` 设为 `true`，立即让所有请求强制回退到 `dry-run` 模式",
-              "C. 手动把每个受影响用户逐一加入 `dry_run_users`"
+              "A. 仅在监控面板统计每日拒绝总次数，不记录任何单次请求的明细字段",
+              "B. 每条审计日志记录用户提问的不可逆哈希（query_hash）、策略文件内容哈希（policy_version）、实际生效模式（effective_mode）以及脱敏后的拒绝原因",
+              "C. 将用户提问原文用对称加密后与解密密钥一并写入审计日志，方便排查时直接还原"
             ],
             "answer_index": 1,
-            "explanation": "`emergency_kill_switch` 位于 `determineEffectiveMode` 的第 1 优先级，开启后无需改代码即可瞬间将全量流量切回只记录不阻断的 dry-run。"
+            "explanation": "查询哈希保护用户隐私同时支持同查询关联，策略内容哈希精确定位历史版本，有效模式清晰区分 dry-run 与 enforce。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "只留聚合计数无法满足监管对单次越权事件的溯源与复盘要求。"
+              },
+              {
+                "verdict": "best",
+                "detail": "以不可逆哈希消除明文隐私风险，用策略内容哈希锁定版本真相，兼顾合规可审计与零隐私泄露。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "把密钥和密文存放在同一日志中形同明文存储，无法通过安全审计；即便密钥分离管理也会显著增加合规复杂度。"
+              }
+            ]
           }
         ]
       }

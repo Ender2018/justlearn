@@ -109,54 +109,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "成本优化",
+            "front": "触发 Deferred Tool Loading（延迟工具加载）为什么必须按估算 Schema Token 预算（如 8,000）并叠加 always-defer 类别，而不能按工具数量？",
+            "back": "不同工具的 Schema 体量可差一个数量级：30 个简单工具可能比 5 个带复杂嵌套参数的浏览器工具还便宜，必须给你真正花钱的 Token 维度设预算；叠加 always-defer 类别（如 CLI 场景下很少用到的 GUI 自动化或调度工具）则能在总预算未超限时也立省约 5K 冷启动 Token。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "架构权衡",
+            "front": "为什么高频开场工具（如 `web_search`/`web_fetch`）与兜底记忆检索工具绝不能放入延迟加载集合？",
+            "back": "Session 级 Warm Set 在每个新会话都是冷启动的。延迟开场高频工具会把额外的一次 `tool_search` 往返精准砸在首条回复上（实测拖慢约 6 秒）；而把体量很小的兜底工具常驻在稳定缓存前缀里，后续每轮仅付约 0.1x Cache 读取价，既免去模型幻觉旧参数又比延迟检索更划算。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "生产避坑",
+            "front": "记录已检索工具 Schema 的 Session 级 Warm Set，为什么必须用底层工具集的 Schema 指纹做 Key，而不能按工具名称缓存？",
+            "back": "一旦上游 MCP Server 升级改变了某个工具的参数名或嵌套结构，按工具名称缓存的 Warm Set 仍会吐出过期 Schema，导致模型发出看似“发疯”的畸形调用。按内容指纹做 Key 可在工具定义发生任何变更时立即自动失效并重新加载。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "核心思想",
+            "front": "为什么说“延迟加载（Deferral）只是检索优化，绝不是权限边界（Authorization）”？",
+            "back": "延迟加载仅仅控制模型初始请求里能看到哪些工具 Schema，模型依然可能从工具目录、Skill 描述甚至直接猜测工具名发起调用。真正的权限控制必须由独立授权层在工具执行期强制拦截，二者职责彻底解耦，绝不能把藏起 Schema 当作安全防线。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "为什么 Deferred Tool Loading 应该按估算的 Schema Token（如 8,000）而不是按工具数量（如 30 个）做触发阈值？",
+            "kind": "concept",
+            "question": "在评估是否该把某个小体积兜底工具（如约 1.5 KB 的记忆检索工具）常驻在工具列表中而非放入延迟加载集合时，为什么结合 Prompt Cache 算账往往是“常驻更划算”？",
             "options": [
-              "A. 不同工具的 Schema 体量可相差一个数量级，30 个简单工具可能比 5 个参数繁杂的浏览器工具更便宜，必须给你真正花钱的维度做预算",
-              "B. 因为大模型 API 无法统计数组长度",
-              "C. 因为工具数量永远不会超过 30 个"
+              "A. 因为待在稳定缓存前缀里的常驻 Schema 在首次写入后，后续每轮只需支付约 0.1x 的 Cache 读取价；省下这点前缀却引发一次延迟检索往返或参数幻觉反而更慢更贵",
+              "B. 因为延迟加载集合不允许存放体积小于 2 KB 的工具 Schema",
+              "C. 因为常驻工具的 Schema 在计费时会被 Provider 完全豁免，不计入任何输入 Token"
             ],
             "answer_index": 0,
-            "explanation": "给真正消耗的 Token 预算，才能在接入啰嗦 MCP Server 时依然守住上下文成本。"
+            "explanation": "算上下文账必须计入 Prompt Cache 折扣与额外往返的延迟税：稳定缓存前缀里的小 Schema 边际成本极低，避免冷启动检索往返和幻觉重调的收益远高于那点前缀字节。"
           },
           {
             "id": "q2",
-            "question": "为什么 `web_search` 和 `web_fetch` 即使属于 Gateway 工具，仍被显式豁免于延迟加载（never-defer）？",
+            "kind": "concept",
+            "question": "为什么说 Deferred Tool Loading 中的 always-defer（总是延迟）工具类别名单是“产品负载依赖”的，而不是放之四海而皆准的固定清单？",
             "options": [
-              "A. 因为它们的 Schema 只有 10 个字节",
-              "B. 因为 Warm Set 是 Session 级且每次冷启动，延迟最常见的开场工具会导致每个新会话的第一条回复多出一次 `tool_search` 往返，增加约 6 秒首响延迟",
-              "C. 因为 `tool_search` 搜不到 `web_` 开头的工具"
+              "A. 因为不同操作系统对 JSON Schema 的压缩率不同",
+              "B. 因为延迟收益取决于真实使用频率：在一次性 CLI 研发负载中把 GUI 自动化工具设为 always-defer 极划算，但若换成桌面自动化产品，名单几乎完全相反",
+              "C. 因为不同大模型厂商强制规定了各自专属的 always-defer 工具名称"
             ],
             "answer_index": 1,
-            "explanation": "把检索延迟砸在首条回复上对用户体验伤害最大，开场高频工具不应被延迟。"
+            "explanation": "always-defer 的本质是用“极少数需要它的会话多付一次检索往返”换取“绝大多数不用它的会话立省数千冷启动 Token”，因此必须根据产品真实负载分布来定。"
           },
           {
             "id": "q3",
-            "question": "Warm Set 为什么必须用底层工具集的 Schema 指纹做 Key，而不能只按工具名称缓存？",
+            "kind": "scenario",
+            "title": "多 MCP 接入后新会话首响变慢 6 秒且偶发参数畸形",
+            "context": "团队给研发 Agent 接入了 GitHub、数据库、Slack 和浏览器四个 MCP Server（共 74 个工具，Schema 占 23K+ Token）。团队按“超过 30 个工具就全部延迟”上线了 Deferred Loading，结果在长手工测试里一切正常，但正式上线后用户普遍抱怨新会话问简单联网问题首条回复慢了 6 秒，且某次 MCP 升级后模型频繁发出参数名错误的畸形调用。",
+            "constraints": ["74 个 MCP 工具 Schema 庞大", "高频开场联网查询需低首响", "上游 MCP 会持续迭代升级"],
+            "question": "以下哪套架构调整能完整解决上述三个问题？",
             "options": [
-              "A. 当上游 MCP Server 升级改变了参数形状时，按名字缓存会继续吐出过期 Schema，导致模型发出畸形调用",
-              "B. 因为工具名称可能包含中文",
-              "C. 因为指纹比字符串更短"
+              "A. 改为按估算 Schema Token 预算（如 8,000）叠加 always-defer 类别触发延迟；将高频开场工具（如 `web_search`/`web_fetch`）设为 never-defer 常驻；并将 Session 级 Warm Set 的缓存 Key 从工具名改为工具集 Schema 内容指纹",
+              "B. 直接把延迟触发阈值从 30 个工具放宽到 100 个工具，恢复全量下发 74 个工具 Schema",
+              "C. 保留全部延迟，但在每个新会话启动前由后台脚本自动替用户先空跑一轮 `tool_search` 把所有 74 个工具都预热进 Warm Set"
             ],
             "answer_index": 0,
-            "explanation": "按内容指纹缓存能在工具定义变更时自动失效，避免难以排查的参数形状不匹配故障。"
+            "explanation": "长手工测试测不出新会话 Warm Set 冷启动的 6 秒首响税，按名称缓存 Warm Set 扛不住上游 Schema 升级；精准 Token 预算 + never-defer 开场豁免 + 指纹化 Warm Set 一次性根治。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "分别解决了按数量设阈失真、冷启动首响 6 秒税和 MCP 升级后过期 Schema 畸形调用三个核心问题，且守住了缓存前缀。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "放宽到 100 个工具等于彻底放弃延迟加载，每轮每迭代重发 23K+ Schema（占请求近 80%）会让账单与上下文占用立刻失控。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "虽然绕开了首次调用时的搜索，但把 74 个工具全预热进 Warm Set 既增加了启动延迟，又让后续每轮请求退回全量下发 Schema 的高成本老路。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "如果团队把高危删库工具放入 Deferred 集合且不暴露其 Schema，能否以此作为安全授权防线？",
+            "kind": "scenario",
+            "title": "高危运维工具能否通过“延迟隐藏 Schema”实现安全隔离",
+            "context": "安全评审中，某业务线提出：公司内部 MCP 暴露了生产库删表与重启集群工具，只要把这些高危工具放进 Deferred 集合且不把它们写进初始 `tools[]` 数组，普通用户对话时模型看不见定义就无法调用，因此可以省去执行期权限拦截逻辑。",
+            "constraints": ["含生产高危运维工具", "需防范越权调用", "同时维持 Prompt Cache 稳定"],
+            "question": "作为架构评审人，你的正确判断与改进建议是什么？",
             "options": [
-              "A. 可以，模型看不见 Schema 就绝不可能调用",
-              "B. 不能，模型仍可能从目录、Skill 描述或猜测中按名字调用；延迟只是检索优化，权限必须在执行期由独立授权层强制拒绝",
-              "C. 只要把工具名改成随机 UUID 就能替代权限系统"
+              "A. 同意该方案，只要把工具名改成不易猜测的内部代号并放进延迟集合即可替代权限系统",
+              "B. 否决该方案：延迟加载只是检索优化绝非安全边界，模型仍可能从目录、Skill 描述或猜测中按名发起调用；必须在工具执行期由独立授权层强制鉴权拒绝，且不在请求中途删改 `tools[]` 前缀",
+              "C. 同意把延迟当防线，但要求同时把高危工具的描述文本从英文改成缩写以降低模型理解概率"
             ],
             "answer_index": 1,
-            "explanation": "延迟控制“模型初始看到什么”，授权控制“允许执行什么”，两者绝不能混为一谈。"
+            "explanation": "“安全靠隐藏（Security by Obscurity）”在 Agent 场景下彻底失效。延迟与授权必须解耦：延迟省 Token，执行期独立授权层守安全，且不删改 Schema 还能保护 Prompt Cache。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "靠隐蔽命名和藏起 Schema 无法阻止模型从上下文、日志、Skill 说明或提示词注入中获取工具名并直接发起调用，等于裸奔。"
+              },
+              {
+                "verdict": "best",
+                "detail": "彻底划清延迟加载与执行期授权的边界，既筑牢不可绕过的安全防线，又通过执行期拒绝维持了 `tools[]` 前缀的缓存稳定性。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "缩写描述反而会降低正常运维时的检索准确率，且依然没有在执行期建立硬性权限校验，无法通过企业级安全审计。"
+              }
+            ]
           }
         ]
       }

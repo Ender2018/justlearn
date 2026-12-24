@@ -5,7 +5,13 @@
   "tl_dr": "记忆管理打破智能体的无状态局限，构建“短期上下文记忆 + 长期持久记忆”双层体系：深度拆解 Google ADK 的 Session/State/MemoryService 三元架构与作用域前缀规范、LangChain/LangGraph 的三类长期记忆（语义/情景/程序记忆）及托管 Vertex Memory Bank。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%208_%20Memory%20Management",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["AI Agent", "设计模式", "Memory", "Google ADK", "LangGraph"],
+  "tags": [
+    "AI Agent",
+    "设计模式",
+    "Memory",
+    "Google ADK",
+    "LangGraph"
+  ],
   "reading_minutes": 13,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,21 +47,56 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（ADK · LangGraph · Memory Bank · 速览）",
+      "nav_label": "全章深度拆解（双层记忆 · 认知分类 · 工程法则）",
       "payload": {
         "items": [
           {
-            "title": "8.1 短期记忆 vs 长期记忆，以及 Google ADK 存储后端选型",
+            "title": "1. 短期记忆 vs 长期记忆，以及 Google ADK 存储后端选型",
             "summary": "即使大模型的上下文窗口越来越长，它本质上仍是临时且每次推理都需重复计费的短期记忆；生产级智能体必须区分单次会话的 `Session`/`State` 与跨会话的 `MemoryService`，并按环境选择合适的存储实现。",
             "table": {
-              "headers": ["ADK 服务类型", "实现类", "持久化与检索能力", "典型适用阶段"],
+              "headers": [
+                "ADK 服务类型",
+                "实现类",
+                "持久化与检索能力",
+                "典型适用阶段"
+              ],
               "rows": [
-                ["SessionService", "`InMemorySessionService`", "纯内存，重启丢失", "本地开发与单元测试"],
-                ["SessionService", "`DatabaseSessionService`", "SQLite / PostgreSQL (SQLAlchemy)", "自托管持久化生产环境"],
-                ["SessionService", "`VertexAiSessionService`", "Google Cloud Vertex AI 托管", "云端大规模高可用生产"],
-                ["MemoryService", "`InMemoryMemoryService`", "内存临时存储，无持久化", "原型验证与功能测试"],
-                ["MemoryService", "`VertexAiRagMemoryService`", "Vertex AI RAG Corpus 向量语义检索", "GCP 生产级 RAG 长期记忆"],
-                ["MemoryService", "`VertexAiMemoryBankService`", "Gemini 异步抽取事实/偏好并自动解决矛盾", "跨会话全托管个性化记忆库"]
+                [
+                  "SessionService",
+                  "`InMemorySessionService`",
+                  "纯内存，重启丢失",
+                  "本地开发与单元测试"
+                ],
+                [
+                  "SessionService",
+                  "`DatabaseSessionService`",
+                  "SQLite / PostgreSQL (SQLAlchemy)",
+                  "自托管持久化生产环境"
+                ],
+                [
+                  "SessionService",
+                  "`VertexAiSessionService`",
+                  "Google Cloud Vertex AI 托管",
+                  "云端大规模高可用生产"
+                ],
+                [
+                  "MemoryService",
+                  "`InMemoryMemoryService`",
+                  "内存临时存储，无持久化",
+                  "原型验证与功能测试"
+                ],
+                [
+                  "MemoryService",
+                  "`VertexAiRagMemoryService`",
+                  "Vertex AI RAG Corpus 向量语义检索",
+                  "GCP 生产级 RAG 长期记忆"
+                ],
+                [
+                  "MemoryService",
+                  "`VertexAiMemoryBankService`",
+                  "Gemini 异步抽取事实/偏好并自动解决矛盾",
+                  "跨会话全托管个性化记忆库"
+                ]
               ]
             },
             "points": [
@@ -63,35 +104,45 @@
             ]
           },
           {
-            "title": "8.2 实战代码（一）：Google ADK 的 State 作用域前缀与安全更新",
-            "summary": "`session.state` 是仅存可序列化基础类型的键值草稿本，通过键前缀精确控制生命周期与共享范围；更新状态必须走事件管道（`output_key` 或 `ToolContext.state` / `EventActions.state_delta`），严禁拿到 session 后直接篡改字典。",
-            "code": "import time\nfrom google.adk.agents import LlmAgent\nfrom google.adk.tools.tool_context import ToolContext\nfrom google.adk.sessions import InMemorySessionService\n\n# 方式 1（最简）：通过 output_key 自动将 Agent 最终文本回复写入 session.state\ngreeting_agent = LlmAgent(\n    name=\"Greeter\",\n    model=\"gemini-2.0-flash\",\n    instruction=\"Generate a short, friendly greeting.\",\n    output_key=\"last_greeting\",  # Runner 在 append_event 时自动生成 state_delta\n)\n\n# 方式 2（标准/复杂更新）：在工具中通过 ToolContext.state 更新多作用域键值\ndef log_user_login(tool_context: ToolContext) -> dict:\n    state = tool_context.state\n    # 键前缀控制作用域：无前缀=当前会话 | user:=跨会话用户级 | app:=全应用共享 | temp:=仅当前轮次\n    login_count = state.get(\"user:login_count\", 0) + 1\n    state[\"user:login_count\"] = login_count\n    state[\"task_status\"] = \"active\"\n    state[\"user:last_login_ts\"] = time.time()\n    state[\"temp:validation_needed\"] = True  # 不持久化，仅本轮有效\n    return {\"status\": \"success\", \"total_logins\": login_count}",
-            "tip": "工程红线：直接修改 `session = session_service.get_session(...)` 返回的 `session.state` 字典不会进入事件日志，可能导致持久化服务漏存、并发覆盖及 `last_update_time` 失效。`session.state` 应只读，写入必经 `output_key` / `state_delta` / `ToolContext`。"
-          },
-          {
-            "title": "8.3 实战代码（二）：LangChain 短期缓冲与 LangGraph 长期记忆存储",
-            "summary": "LangChain 提供 `ChatMessageHistory`（手动管理）与 `ConversationBufferMemory`（集成到链中，Chat Model 务必设 `return_messages=True` 配合 `MessagesPlaceholder`）；LangGraph 则通过 Checkpointer 持久化线程级短期状态，通过 `BaseStore`（命名空间 + 键 + 向量索引）管理跨会话长期记忆。",
-            "code": "from langchain_openai import ChatOpenAI\nfrom langchain.memory import ConversationBufferMemory\nfrom langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder, HumanMessagePromptTemplate\nfrom langgraph.store.memory import InMemoryStore\n\n# 1. LangChain 对话模型短期缓冲：return_messages=True 返回结构化消息列表\nprompt = ChatPromptTemplate(messages=[\n    MessagesPlaceholder(variable_name=\"chat_history\"),\n    HumanMessagePromptTemplate.from_template(\"{question}\"),\n])\nmemory = ConversationBufferMemory(memory_key=\"chat_history\", return_messages=True)\n\n# 2. LangGraph 长期记忆 Store：命名空间 (user_id, app_ctx) + 向量语义检索\nstore = InMemoryStore(index={\"embed\": embed_fn, \"dims\": 2})\nnamespace = (\"my-user\", \"chitchat\")\nstore.put(namespace, \"a-memory\", {\n    \"rules\": [\"User likes short, direct language\", \"User only speaks English & python\"],\n    \"my-key\": \"my-value\",\n})\nitem = store.get(namespace, \"a-memory\")\nresults = store.search(namespace, filter={\"my-key\": \"my-value\"}, query=\"language preferences\")",
-            "points": [
-              "`return_messages` 关键区别：`False`（默认）输出纯字符串，适合传统补全 LLM；`True` 输出消息对象列表，是现代 Chat Models 的推荐格式",
-              "LangGraph 命名空间隔离：采用类似文件夹的元组 `namespace=(user_id, application_context)` 加 `key`，支持结构化过滤（`filter`）与向量相似度搜索（`query`）"
-            ]
-          },
-          {
-            "title": "8.4 三类认知长期记忆（语义/情景/程序）与 Vertex Memory Bank",
-            "summary": "类比人类认知科学，原书将智能体长期记忆细分为语义、情景与程序三类（其中程序记忆支持通过反思自我改写系统提示词），并重点介绍 Google Vertex AI 托管的 Memory Bank 如何自动化完成记忆抽取与冲突消解。",
-            "code": "# LangGraph 中通过“反思 (Reflection)”动态进化程序记忆 (Procedural Memory)\ndef update_instructions(state: State, store: BaseStore):\n    current = store.search((\"instructions\",))[0]\n    prompt = prompt_template.format(\n        instructions=current.value[\"instructions\"],\n        conversation=state[\"messages\"],\n    )\n    new_instructions = llm.invoke(prompt)[\"new_instructions\"]\n    store.put((\"agent_instructions\",), \"agent_a\", {\"instructions\": new_instructions})\n\n# Vertex AI Agent Engine 托管 Memory Bank（异步抽取偏好、自动整合与解决矛盾）\nfrom google.adk.memory import VertexAiMemoryBankService\nmemory_service = VertexAiMemoryBankService(\n    project=\"PROJECT_ID\", location=\"LOCATION\", agent_engine_id=agent_engine_id\n)\nsession = await session_service.get_session(app_name=app_name, user_id=\"USER_ID\", session_id=session.id)\nawait memory_service.add_session_to_memory(session)",
+            "title": "2. 三类认知长期记忆（语义/情景/程序）与框架机制要点",
+            "summary": "类比人类认知科学，原书将智能体长期记忆细分为语义、情景与程序三类（其中程序记忆支持通过反思自我改写系统提示词），并强调 ADK 状态事件流与 LangGraph 命名空间隔离等关键工程规范。",
             "table": {
-              "headers": ["长期记忆类型", "存储内容", "工程实现形式", "核心作用"],
+              "headers": [
+                "长期记忆类型",
+                "存储内容",
+                "工程实现形式",
+                "核心作用"
+              ],
               "rows": [
-                ["语义记忆 (Semantic)", "事实、概念、用户偏好与领域知识", "持续更新的 JSON 用户画像或事实文档集合", "为回复提供个性化事实锚点"],
-                ["情景记忆 (Episodic)", "过去的事件、交互轨迹与成功经验", "Few-Shot 少样本成功案例检索注入", "记住“上次是如何成功搞定同类任务的”"],
-                ["程序记忆 (Procedural)", "执行任务的规则与核心行为准则", "存在 Store 中、经 Reflection 动态优化的系统提示词", "让智能体自我迭代工作方法与风格"]
+                [
+                  "语义记忆 (Semantic)",
+                  "事实、概念、用户偏好与领域知识",
+                  "持续更新的 JSON 用户画像或事实文档集合",
+                  "为回复提供个性化事实锚点"
+                ],
+                [
+                  "情景记忆 (Episodic)",
+                  "过去的事件、交互轨迹与成功经验",
+                  "Few-Shot 少样本成功案例检索注入",
+                  "记住“上次是如何成功搞定同类任务的”"
+                ],
+                [
+                  "程序记忆 (Procedural)",
+                  "执行任务的规则与核心行为准则",
+                  "存在 Store 中、经 Reflection 动态优化的系统提示词",
+                  "让智能体自我迭代工作方法与风格"
+                ]
               ]
-            }
+            },
+            "points": [
+              "`return_messages` 关键区别：LangChain 中 `False`（默认）输出纯字符串，适合传统补全 LLM；`True` 输出消息对象列表，是现代 Chat Models 配合 `MessagesPlaceholder` 的推荐格式",
+              "LangGraph 命名空间隔离：采用类似文件夹的元组 `namespace=(user_id, application_context)` 加 `key`，支持结构化过滤（`filter`）与向量相似度搜索（`query`）",
+              "ADK `session.state` 键前缀作用域：无前缀 = 当前会话级；`user:` = 跨会话用户级；`app:` = 全应用所有用户共享；`temp:` = 仅当前轮次有效且不持久化"
+            ],
+            "tip": "ADK 工程红线：直接修改 `session = session_service.get_session(...)` 返回的 `session.state` 字典不会进入事件日志，可能导致持久化服务漏存、并发覆盖及 `last_update_time` 失效。`session.state` 应只读，写入必经 `output_key` / `state_delta` / `ToolContext`。"
           },
           {
-            "title": "8.5 At a Glance 架构法则、工程坑与原书参考文献",
+            "title": "3. At a Glance 架构法则、工程坑与原书参考文献",
             "summary": "总结记忆管理的核心设计原则、避坑清单与原书官方文档参考链接。",
             "points": [
               "What（问题背景）：无记忆的智能体是无状态的，只能做一次性单轮问答，无法维护多轮上下文、追踪长任务进度或跨会话个性化",
@@ -121,58 +172,215 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（ADK · LangGraph · Memory Bank）",
+      "payload": {
+        "summary": "对照 Google ADK 安全状态更新、LangChain/LangGraph 短期缓冲与长期 Store，以及程序记忆反思进化与 Vertex Memory Bank 托管接入。",
+        "tabs": [
+          {
+            "id": "adk-state",
+            "label": "Google ADK · State 作用域与安全更新",
+            "language": "python",
+            "code": "import time\nfrom google.adk.agents import LlmAgent\nfrom google.adk.tools.tool_context import ToolContext\nfrom google.adk.sessions import InMemorySessionService\n\n# 方式 1（最简）：通过 output_key 自动将 Agent 最终文本回复写入 session.state\ngreeting_agent = LlmAgent(\n    name=\"Greeter\",\n    model=\"gemini-2.0-flash\",\n    instruction=\"Generate a short, friendly greeting.\",\n    output_key=\"last_greeting\",  # Runner 在 append_event 时自动生成 state_delta\n)\n\n# 方式 2（标准/复杂更新）：在工具中通过 ToolContext.state 更新多作用域键值\ndef log_user_login(tool_context: ToolContext) -> dict:\n    state = tool_context.state\n    # 键前缀控制作用域：无前缀=当前会话 | user:=跨会话用户级 | app:=全应用共享 | temp:=仅当前轮次\n    login_count = state.get(\"user:login_count\", 0) + 1\n    state[\"user:login_count\"] = login_count\n    state[\"task_status\"] = \"active\"\n    state[\"user:last_login_ts\"] = time.time()\n    state[\"temp:validation_needed\"] = True  # 不持久化，仅本轮有效\n    return {\"status\": \"success\", \"total_logins\": login_count}",
+            "steps": [
+              {
+                "title": "Step 1 · output_key 声明式写入事件流",
+                "lines": [
+                  6,
+                  12
+                ],
+                "note": "设置 output_key 后，Runner 在 append_event 时自动生成 state_delta 并安全持久化，无需手动操作底层 session 字典。"
+              },
+              {
+                "title": "Step 2 · ToolContext.state 与键前缀作用域隔离",
+                "lines": [
+                  14,
+                  23
+                ],
+                "note": "在工具内通过 ToolContext.state 提交变更，并用 user:（跨会话用户）、无前缀（当前会话）和 temp:（单轮不持久化）精确控制生命周期。"
+              }
+            ]
+          },
+          {
+            "id": "langgraph-store",
+            "label": "LangChain / LangGraph · 短期缓冲与长期 Store",
+            "language": "python",
+            "code": "from langchain_openai import ChatOpenAI\nfrom langchain.memory import ConversationBufferMemory\nfrom langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder, HumanMessagePromptTemplate\nfrom langgraph.store.memory import InMemoryStore\n\n# 1. LangChain 对话模型短期缓冲：return_messages=True 返回结构化消息列表\nprompt = ChatPromptTemplate(messages=[\n    MessagesPlaceholder(variable_name=\"chat_history\"),\n    HumanMessagePromptTemplate.from_template(\"{question}\"),\n])\nmemory = ConversationBufferMemory(memory_key=\"chat_history\", return_messages=True)\n\n# 2. LangGraph 长期记忆 Store：命名空间 (user_id, app_ctx) + 向量语义检索\nstore = InMemoryStore(index={\"embed\": embed_fn, \"dims\": 2})\nnamespace = (\"my-user\", \"chitchat\")\nstore.put(namespace, \"a-memory\", {\n    \"rules\": [\"User likes short, direct language\", \"User only speaks English & python\"],\n    \"my-key\": \"my-value\",\n})\nitem = store.get(namespace, \"a-memory\")\nresults = store.search(namespace, filter={\"my-key\": \"my-value\"}, query=\"language preferences\")",
+            "steps": [
+              {
+                "title": "Step 1 · 现代 Chat Model 短期消息缓冲",
+                "lines": [
+                  6,
+                  11
+                ],
+                "note": "将 return_messages 设为 True 并配合 MessagesPlaceholder，确保对话历史以结构化消息列表而非纯拼接字符串注入模型。"
+              },
+              {
+                "title": "Step 2 · 命名空间隔离与混合语义检索",
+                "lines": [
+                  13,
+                  21
+                ],
+                "note": "LangGraph BaseStore 用元组 (user_id, app_ctx) 隔离不同用户与应用上下文，同时支持精确键值 filter 与向量相似度 query 搜索。"
+              }
+            ]
+          },
+          {
+            "id": "procedural-memory-bank",
+            "label": "程序记忆反思 & Vertex Memory Bank",
+            "language": "python",
+            "code": "# LangGraph 中通过“反思 (Reflection)”动态进化程序记忆 (Procedural Memory)\ndef update_instructions(state: State, store: BaseStore):\n    current = store.search((\"instructions\",))[0]\n    prompt = prompt_template.format(\n        instructions=current.value[\"instructions\"],\n        conversation=state[\"messages\"],\n    )\n    new_instructions = llm.invoke(prompt)[\"new_instructions\"]\n    store.put((\"agent_instructions\",), \"agent_a\", {\"instructions\": new_instructions})\n\n# Vertex AI Agent Engine 托管 Memory Bank（异步抽取偏好、自动整合与解决矛盾）\nfrom google.adk.memory import VertexAiMemoryBankService\nmemory_service = VertexAiMemoryBankService(\n    project=\"PROJECT_ID\", location=\"LOCATION\", agent_engine_id=agent_engine_id\n)\nsession = await session_service.get_session(app_name=app_name, user_id=\"USER_ID\", session_id=session.id)\nawait memory_service.add_session_to_memory(session)",
+            "steps": [
+              {
+                "title": "Step 1 · Reflection 驱动的程序记忆进化",
+                "lines": [
+                  1,
+                  9
+                ],
+                "note": "读取当前系统指令与近期对话轨迹，让 LLM 反思生成改进版指令并回写 BaseStore，使智能体自主优化工作准则。"
+              },
+              {
+                "title": "Step 2 · Vertex Memory Bank 托管异步抽取与消歧",
+                "lines": [
+                  11,
+                  17
+                ],
+                "note": "将完整 session 交给 VertexAiMemoryBankService，由云端异步抽取用户事实/偏好并自动整合解决新旧记忆矛盾。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "工程避坑",
+            "front": "为什么生产级智能体框架通常严禁业务代码直接原地修改内存中的会话状态对象，而要求必须通过受管的事件/状态增量通道提交变更？",
+            "back": "直接改内存字典会绕过事件流，导致变更不入审计历史、持久化后端漏存、多并发请求互相覆写且更新时间戳失真；统一经由受管状态增量通道提交才能保障一致性与持久化可靠。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "核心机制",
+            "front": "多用户智能体系统的状态存储通常需要划分哪四个典型作用域，以防数据串租或存储膨胀？",
+            "back": "1) 临时轮次级（仅当前推理/工具链路有效、绝不持久化）；2) 当前会话级（绑定单次对话线程）；3) 跨会话用户级（绑定同一用户的长期偏好与画像）；4) 全应用共享级（所有用户共享的全局配置或公共数据）。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "易混淆",
+            "front": "智能体长期记忆的三分法（语义记忆、情景记忆、程序记忆）分别存什么、怎么用？",
+            "back": "语义记忆存用户画像与领域事实；情景记忆存过往成功交互轨迹（常作 Few-Shot 示例注入）；程序记忆存持久化在外部存储中的系统提示词与执行规则，可通过反思闭环自我修订。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "架构选型",
+            "front": "既然大模型已有百万级超长上下文窗口，为什么生产系统仍必须建设专门的长期记忆服务？",
+            "back": "上下文窗口本质仍是会话结束即失的短期工作记忆，每次推理全量重算成本高且低效；长期记忆依赖外部数据库/向量库实现跨会话持久化、按需语义召回与新旧偏好冲突消解。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Google ADK 的 `session.state` 中，如果希望某个标志位只在当前这一轮处理中生效、结束后绝不持久化，应该使用哪个键前缀？",
+            "kind": "concept",
+            "question": "在多用户智能体的分层状态架构中，若需要在单次多步工具调用链路中传递一个临时校验标记，且必须确保该标记在本轮结束后绝不跨轮残留或写入持久化数据库，应归入哪一层作用域？",
             "options": [
-              "A. `user:`",
-              "B. `app:`",
-              "C. `temp:`",
-              "D. 无前缀"
+              "A. 跨会话用户级作用域，以便绑定当前用户的单次请求",
+              "B. 当前会话级作用域，因为会话级状态会在每次工具调用结束后自动清空",
+              "C. 临时轮次级作用域，该作用域严格限定在当前处理轮次内有效且不会被持久化"
             ],
             "answer_index": 2,
-            "explanation": "ADK 中无前缀为当前会话级，`user:` 跨会话绑定用户，`app:` 全应用所有用户共享，而 `temp:` 仅当前处理轮次有效且不持久化。"
+            "explanation": "状态作用域需严格隔离：当前会话级会随会话持久化，用户级跨会话持久，应用级全局共享，只有临时轮次级严格限定在当前轮次且不落盘。"
           },
           {
             "id": "q2",
-            "question": "为什么原书强烈不建议在 Google ADK 中直接修改 `session_service.get_session()` 返回的 `session.state` 字典？",
+            "kind": "concept",
+            "question": "在智能体三类长期记忆的划分中，如果智能体定期复盘近期对话与用户纠正，并自动修订持久化存储中的自身系统提示词与执行规则，这属于哪一类记忆？",
             "options": [
-              "A. 因为 Python 不支持修改字典",
-              "B. 直接修改会绕过标准事件处理机制（`append_event`），导致更改不入事件历史、持久层可能漏存、引发并发问题且不更新时间戳",
-              "C. 因为 `session.state` 只能存储布尔值",
-              "D. 因为直接修改会自动删除整个数据库"
+              "A. 程序记忆（Procedural Memory）",
+              "B. 情景记忆（Episodic Memory）",
+              "C. 语义记忆（Semantic Memory）"
             ],
-            "answer_index": 1,
-            "explanation": "`session.state` 应主要用于读取；写入必须通过 `LlmAgent(output_key=...)`、`EventActions.state_delta` 或工具内的 `ToolContext.state` 走标准事件流。"
+            "answer_index": 0,
+            "explanation": "语义记忆存事实与用户偏好，情景记忆存成功案例轨迹（Few-Shot），而程序记忆存核心行为规则与系统提示词，支持通过反思动态演化。"
           },
           {
             "id": "q3",
-            "question": "在 LangGraph 的三类长期记忆中，智能体通过“反思（Reflection）”回顾近期对话并主动修订存储在 `BaseStore` 里的自身系统提示词，属于哪一类记忆？",
-            "options": [
-              "A. 语义记忆（Semantic Memory）",
-              "B. 情景记忆（Episodic Memory）",
-              "C. 程序记忆（Procedural Memory）",
-              "D. 瞬时缓存记忆（Temp Memory）"
+            "kind": "scenario",
+            "title": "多实例部署下的会话状态丢失与回滚排查",
+            "context": "团队把本地验证通过的客服 Agent 部署到 4 副本无状态容器集群后，用户频繁反馈“刚说完的订单号下一轮就忘了”，且部分业务代码在工具外直接原地修改的 VIP 标记偶尔莫名回滚。",
+            "constraints": [
+              "4 副本无状态 Pod",
+              "会话频繁断片",
+              "手动改状态偶发回滚"
             ],
-            "answer_index": 2,
-            "explanation": "语义记忆存事实/偏好，情景记忆存过往成功轨迹（常用于 Few-Shot），程序记忆存执行规则与核心指令，可通过反思动态自我演化。"
+            "question": "最完整的根因定位与修复方案是哪一项？",
+            "options": [
+              "A. 把模型上下文窗口升级到 1M Token，把所有历史消息拼在前端本地存储里每次全量回传",
+              "B. 将进程内内存会话存储替换为共享持久化后端（数据库或托管会话服务），并禁止直接原地修改状态字典，统一经由受管事件/状态增量通道提交变更",
+              "C. 保留进程内内存会话存储，仅在负载均衡层开启粘性会话（Sticky Session）路由"
+            ],
+            "answer_index": 1,
+            "explanation": "同时命中两大工程红线：生产多实例误用进程内内存存储导致状态不共享且重启丢失；直接篡改状态字典绕过受管事件流导致持久化漏存与并发覆盖。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "前端拼全量历史既增加带宽与 Token 成本，也无法解决后端状态并发覆写和跨设备会话同步问题。"
+              },
+              {
+                "verdict": "best",
+                "detail": "直击双根因：共享持久化会话存储解决多副本与重启丢状态，走受管事件/状态增量通道解决漏存与并发覆盖。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "Sticky Session 虽能缓解多副本飘移，但容器重启/扩缩容仍会全量丢失内存会话，且没有修复绕过事件流直接改状态的问题。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "即便现代大模型已经拥有超长上下文窗口，原书为什么认为它仍然不能替代专门的长期记忆系统？",
+            "kind": "scenario",
+            "title": "跨会话个性化助手偏好冲突治理",
+            "context": "智能投顾助手用普通向量库只增不删地记录用户历史对话。用户 3 个月前说“偏好高风险成长股”，上周改成“临近买房，只看低风险固收”，结果助手检索出两条矛盾记录，回答自相矛盾。",
+            "constraints": [
+              "偏好随时间变化",
+              "向量库只增不合并",
+              "需跨会话精准召回"
+            ],
+            "question": "哪种长期记忆升级方案最符合生产工程实践？",
             "options": [
-              "A. 上下文窗口仍是会话结束即丢失的临时记忆，每次推理都全量处理成本高昂且低效，无法跨会话沉淀可检索的持久知识库",
-              "B. 长上下文窗口无法接收中文字符",
-              "C. 长上下文窗口只能用于图像生成",
-              "D. 向量数据库不需要任何存储空间"
+              "A. 引入具备异步事实抽取与新旧冲突消解能力的托管记忆库（Memory Bank），或在写入长期存储前增加整合与覆盖更新逻辑，维护单一权威用户画像",
+              "B. 扩大向量检索 Top-K 到 50 条，让 LLM 每次推理自己从 50 条碎片里猜最新偏好",
+              "C. 关闭长期记忆，强制用户每次开启新会话都重新填写风险偏好问卷"
             ],
             "answer_index": 0,
-            "explanation": "长上下文只是扩大了短期工作记忆的容量，既不跨会话持久，也不具备经济高效的跨历史语义检索与冲突消解能力。"
+            "explanation": "长期记忆只增不合并必然引发新旧事实冲突；必须通过异步抽取整合与矛盾消解机制维护一致的语义记忆。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "从源头解决记忆陈旧与冲突：异步抽取结构化偏好并在写入时自动合并/覆盖旧偏好，既节省上下文 Token 又保证跨会话一致性。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "盲目拉大 Top-K 会引入大量噪声与高昂 Token 成本，且无法稳定保证 LLM 在相互矛盾的片段中正确判断时效优先级。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "放弃长期记忆直接损害个性化体验，违背了引入记忆管理模式的初衷。"
+              }
+            ]
           }
         ]
       }

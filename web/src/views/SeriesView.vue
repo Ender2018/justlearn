@@ -1,8 +1,21 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowLeft, ExternalLink, Clock, CheckCircle2, Circle, Play, Search, ArrowRight } from 'lucide-vue-next'
+import {
+  ArrowLeft,
+  ExternalLink,
+  Clock,
+  CheckCircle2,
+  Circle,
+  Play,
+  Search,
+  ArrowRight,
+  Layers,
+  RotateCcw,
+  Shuffle
+} from 'lucide-vue-next'
 import { loadQuizProgress } from '@/utils/storage'
+import SeriesReviewModal, { type ReviewMode } from '@/components/SeriesReviewModal.vue'
 import type { NoteIndexItem, SeriesSummary } from '@/types/note'
 
 const props = defineProps<{ slug: string }>()
@@ -14,13 +27,37 @@ const loading = ref(true)
 const error = ref('')
 const query = ref('')
 const statusFilter = ref<'all' | 'todo' | 'done'>('all')
+const reviewOpen = ref(false)
+const reviewMode = ref<ReviewMode>('random')
+const progressTick = ref(0)
 
 function getChapterStatus(item: NoteIndexItem) {
+  void progressTick.value
   const prog = loadQuizProgress(item.slug)
   const answered = prog ? Object.keys(prog.answered || {}).length : 0
   const total = item.quiz_count || 0
   const done = total > 0 && answered >= total
   return { answered, total, done }
+}
+
+const wrongQuestionCount = computed(() => {
+  void progressTick.value
+  return chapters.value.reduce((acc, ch) => {
+    const prog = loadQuizProgress(ch.slug)
+    if (!prog) return acc
+    if (prog.wrongIds) return acc + prog.wrongIds.length
+    const answeredCount = Object.keys(prog.answered || {}).length
+    return acc + Math.max(0, answeredCount - (prog.correctCount || 0))
+  }, 0)
+})
+
+const totalFlashcards = computed(() =>
+  chapters.value.reduce((acc, ch) => acc + (ch.flashcard_count || 0), 0)
+)
+
+function openReview(mode: ReviewMode) {
+  reviewMode.value = mode
+  reviewOpen.value = true
 }
 
 const completedCount = computed(() => chapters.value.filter((c) => getChapterStatus(c).done).length)
@@ -161,6 +198,38 @@ onMounted(async () => {
           <div class="h-full accent-bar transition-all duration-500" :style="{ width: `${overallPercent}%` }" />
         </div>
       </div>
+
+      <!-- Series-level Review Workbench Bar -->
+      <div class="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+        <span class="text-xs font-medium text-[var(--text-muted)]">整书脱离章节回顾</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            @click="openReview('flashcards')"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+          >
+            <Layers class="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>本书闪卡速刷</span>
+            <span v-if="totalFlashcards > 0" class="font-mono text-[11px] text-[var(--accent)]">({{ totalFlashcards }})</span>
+          </button>
+          <button
+            @click="openReview('wrong')"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+          >
+            <RotateCcw class="w-3.5 h-3.5 text-[var(--danger)]" />
+            <span>错题重练</span>
+            <span v-if="wrongQuestionCount > 0" class="px-1.5 py-0.2 rounded-full font-mono text-[10px] bg-[var(--danger-soft)] text-[var(--danger)]">
+              {{ wrongQuestionCount }}
+            </span>
+          </button>
+          <button
+            @click="openReview('random')"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+          >
+            <Shuffle class="w-3.5 h-3.5 text-[var(--success)]" />
+            <span>随机抽测 5 题</span>
+          </button>
+        </div>
+      </div>
     </section>
 
     <!-- Chapter Filter Bar -->
@@ -248,5 +317,14 @@ onMounted(async () => {
         </div>
       </section>
     </div>
+
+    <SeriesReviewModal
+      :open="reviewOpen"
+      :series-title="series.title"
+      :chapters="chapters"
+      :initial-mode="reviewMode"
+      @close="reviewOpen = false"
+      @updated="progressTick++"
+    />
   </div>
 </template>

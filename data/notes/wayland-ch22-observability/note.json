@@ -123,54 +123,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "在生产级 AI Agent 系统中，Metrics、Traces、Logs 可观测性三支柱如何各司其职并打通关联？",
+            "back": "Metrics 负责聚合趋势与阈值告警（失败率、延迟、Token 成本）；Traces 串联跨语言/跨服务调用链定位单次卡点；Logs 记录报错参数与上下文细节。三者靠统一的 `workflow_id` 与 `trace_id` 互相跳转，避免成为信息孤岛。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "生产避坑",
+            "front": "为什么长耗时 AI Agent 工作流直接套用监控系统默认延迟分桶（通常上限 10 秒）会导致 P95/P99 告警彻底失效？",
+            "back": "当 30–180 秒的样本全部落入 `+Inf` 桶时，Histogram 分位数估算会被封顶在最高有限上界（10 秒），导致 `P95 > 30s` 这类告警永远不会触发。长耗时 Agent 必须自定义覆盖 1s–300s 的分桶边界。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "架构权衡",
+            "front": "在基于事件重放的持久化工作流中，为什么不能直接在编排层代码里递增 Prometheus 计数器？",
+            "back": "工作流崩溃恢复或重新加载时会重放编排层代码，直接累加计数器会导致同一事件被重复计数、指标虚高。指标埋点必须放进独立 Activity，或使用具备重放感知能力的指标处理器。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "可靠性设计",
+            "front": "当数据库或 Redis 等关键外部依赖故障时，为什么服务健康检查应将就绪探针（Ready）置为失败，却保持存活探针（Live）为正常？",
+            "back": "外部数据库宕机无法通过重启应用容器修复，若将 Live 置为失败会引发 Kubernetes 无休止的重启风暴雪上加霜；仅置 Ready 为失败即可摘除流量，待依赖恢复后平滑切回。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在基于 Temporal 的 Agent 系统中，为什么 Shannon 要把 Prometheus Pattern 指标的更新放进独立的 Activity（`activities/metrics.go`），而不是直接在 Workflow 代码里 `Counter.Inc()`？",
+            "kind": "concept",
+            "question": "在为 AI Agent 系统设计 Prometheus 指标标签（Labels）时，为什么严禁将用户 ID、任务 ID 或时间戳作为标签维度？",
             "options": [
-              "A. 因为 Workflow 崩溃恢复时会重放代码，直接在 Workflow 里累加 Counter 会导致每次重放重复计数",
-              "B. 因为 Prometheus 不支持 Go 语言调用",
-              "C. 因为 Activity 里的指标不会暴露给 `/metrics` 端点"
+              "A. 因为 Prometheus 协议仅支持枚举整数标签，不支持任意字符串值",
+              "B. 因为高基数标签会显著增加 LLM 推理网关的网络传输体积，直接拉长响应延迟",
+              "C. 因为无界字段的笛卡尔积会瞬间制造海量时间序列（基数爆炸），迅速耗尽监控系统内存引发 OOM"
             ],
-            "answer_index": 0,
-            "explanation": "Temporal 重放机制会重新执行 Workflow 代码，把指标记录放进 Activity（或使用重放感知的 metrics handler）可避免重复累加。"
+            "answer_index": 2,
+            "explanation": "Prometheus 会为每个唯一标签组合维护独立时间序列，单指标标签组合应控制在低基数范围（如千级以内）；高基数定位信息应放在日志与 Trace 属性中。"
           },
           {
             "id": "q2",
-            "question": "某团队给工作流延迟配了 `P95 > 30s` 的 Prometheus 告警，但实际工作流经常跑 60 秒却从未触发告警，最可能的原因是什么？",
+            "kind": "concept",
+            "question": "除了常规错误率与延迟告警，为什么生产级 AI Agent 系统还必须专门配置“异常 Token 消耗速率”告警？",
             "options": [
-              "A. Prometheus 不支持 `histogram_quantile` 函数",
-              "B. 延迟 Histogram 使用了 `prometheus.DefBuckets`（最高有限上界仅 10s），超出 10s 的样本全进 `+Inf` 桶，算出的分位数永远封顶在 10s",
-              "C. 告警的 `for: 10m` 太短了"
+              "A. 陷入工具调用或反思死循环的 Agent 往往既不报错也不触发单步超时，只会静默刷爆账单，常规故障告警无法及时发现",
+              "B. 大模型服务商不返回标准 HTTP 错误码，只能靠 Token 速率间接判断接口是否宕机",
+              "C. Token 速率告警可以自动回滚服务商已产生的扣费账单"
             ],
-            "answer_index": 1,
-            "explanation": "分位数落入 `+Inf` 桶时 Prometheus 返回最高有限上界（10s），对于长耗时 Agent 工作流必须自定义大于 30s~300s 的分桶。"
+            "answer_index": 0,
+            "explanation": "“不报错但狂烧钱”是 Agent 系统的典型特有故障模式，必须通过单位时间 Token 消耗指标建立独立成本告警防线。"
           },
           {
             "id": "q3",
-            "question": "当关键依赖（如数据库或 Redis）故障时，健康检查应该把 Orchestrator 的 `ready` 和 `live` 分别设为什么状态？",
+            "kind": "scenario",
+            "title": "跨语言 Agent 平台长尾延迟排查与追踪成本控制",
+            "context": "某 Agent 平台由 Go 编排服务与 Python LLM 服务组成，日均百万级调用。近期复杂研究任务频繁耗时超过 60 秒，但现有延迟仪表盘的 P95 曲线始终卡在 10 秒，且报错日志无法定位到对应的跨服务调用链。",
+            "constraints": ["日均百万级请求", "任务常耗时 30–180 秒", "需控制追踪存储成本"],
+            "question": "以下哪套可观测性改造方案最合理？",
             "options": [
-              "A. `ready = false, live = false`（让 Kubernetes 立刻重启 Pod）",
-              "B. `ready = false, live = true`（让 Kubernetes 停止转发流量，但不重启 Pod）",
-              "C. `ready = true, live = true`（假装正常继续接流量）"
+              "A. 开启 100% 全量分布式追踪采样，并在编排循环内逐条打印完整请求与响应原文以便排查",
+              "B. 为延迟 Histogram 自定义 1s–300s 长尾分桶；采用基于父级的比例采样（如 10%）并通过 W3C traceparent 跨服务透传上下文，在结构化日志中统一注入 trace_id 与 workflow_id",
+              "C. 关闭 Metrics 与 Traces，仅保留日志系统并将所有 task_id 写入 Prometheus 标签以统一聚合查询"
             ],
             "answer_index": 1,
-            "explanation": "外部数据库故障无法靠重启 Orchestrator Pod 修复，应通过 `ready=false` 摘除流量并保持 `live=true` 避免无意义的重启风暴。"
+            "explanation": "自定义分桶解决 10s 天花板，比例采样与标准上下文透传兼顾跨服务排障与存储成本，日志注入 trace_id 打通三支柱。",
+            "option_feedbacks": [
+              {
+                "verdict": "acceptable",
+                "detail": "全量采样与循环详录能拿到细节，但在百万级流量下会迅速撑爆追踪存储与日志磁盘，反而拖垮生产性能。"
+              },
+              {
+                "verdict": "best",
+                "detail": "精准化解了分桶封顶、跨语言断链、日志孤岛与存储成本四个痛点，是生产级可观测性的标准组合。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "将 task_id 写入指标标签会立刻触发基数爆炸打挂 Prometheus，且丢弃追踪会失去跨服务耗时拆解能力。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "下面哪项 Prometheus 标签设计最容易引发指标爆炸（Cardinality Explosion）并把 Prometheus 打到 OOM？",
+            "kind": "scenario",
+            "title": "下游核心依赖短暂抖动引发的集群重启风暴",
+            "context": "某 Kubernetes 集群中运行的 Agent 编排服务把数据库和 Redis 连通性同时接入了 Liveness 和 Readiness 探针，还把非关键的辅助服务标为关键依赖。某次数据库网络抖动 20 秒，引发全集群 Pod 集体反复重启，业务中断被放大至 15 分钟。",
+            "constraints": ["杜绝级联重启风暴", "区分关键与非关键依赖", "依赖恢复后自动切回流量"],
+            "question": "应如何重构该服务的健康检查策略？",
             "options": [
-              "A. `[]string{\"pattern\", \"workflow_version\"}`",
-              "B. `[]string{\"workflow_type\", \"mode\", \"status\"}`",
-              "C. `[]string{\"user_id\", \"task_id\", \"timestamp\"}`"
+              "A. 将依赖分级：数据库/Redis 等关键依赖故障时仅置 Readiness 为失败以摘除流量，保持 Liveness 正常；非关键依赖故障时标记 Degraded 降级承接流量",
+              "B. 移除所有外部依赖检查，让 Liveness 和 Readiness 探针永远返回 200 OK",
+              "C. 保留 Liveness 对数据库的检查不变，仅把探针失败阈值与超时时间拉长到 10 分钟"
             ],
-            "answer_index": 2,
-            "explanation": "`user_id`、`task_id`、`timestamp` 都是无界高基数字段，笛卡尔积会瞬间产生海量时间序列导致内存耗尽；单指标标签组合应控制在 1000 以内。"
+            "answer_index": 0,
+            "explanation": "Readiness 控制是否接流量、Liveness 控制进程本身是否卡死需要重启；严格分级才能防止外部依赖抖动演变为容器重启雪崩。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "关键依赖故障只摘流量不重启，非关键依赖故障仅降级不雪崩，完美兼顾故障隔离与快速自愈。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "永远返回 200 会导致明知数据库已断仍持续把用户请求打进故障实例，造成大面积报错。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "拉长探针阈值能过滤极短抖动，但遇到超过阈值的外部故障仍会触发无意义的 Pod 重启，且会大幅拖慢真实故障摘除速度。"
+              }
+            ]
           }
         ]
       }

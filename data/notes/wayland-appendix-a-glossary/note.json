@@ -181,54 +181,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "在 AI Agent 扩展体系中，MCP、Skills、Hooks 与 Plugins 四者的核心定位有何区别？",
+            "back": "MCP（模型上下文协议）标准化连接外部数据源与工具的发现和调用；Skills 封装可跨 Agent 复用的领域提示词、工具与工作流组合；Hooks 是在执行关键节点（如工具调用前后）触发的事件回调，用于审计与过滤；Plugins 则是支持热加载和版本管理的可插拔能力模块。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "核心思想",
+            "front": "分布式持久化工作流引擎（如 Temporal）是如何通过“确定性重放（Deterministic Replay）”实现崩溃断点续跑的？",
+            "back": "工作流引擎将每步已完成的事件持久化记录下来；当服务崩溃重启时，从检查点重新执行工作流逻辑，在保证相同输入产生相同决策路径的前提下，直接复用历史结果跳过已完成步骤，从中断点无缝继续执行。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "架构权衡",
+            "front": "在 Agent 生产容错中，熔断器（Circuit Breaker）、背压（Backpressure）与降级策略（Fallback）分别解决什么问题？",
+            "back": "熔断器在下游故障率超阈值时自动切断请求、快速失败并定时半开探测，防止级联雪崩；背压是下游过载时向上游发出“慢下来”的流控信号（如返回 429），防生产者压垮消费者；降级策略则在主服务不可用时切到备选方案（如向量检索降级关键词检索）保底可用。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "选型指南",
+            "front": "企业级 AI Agent 安全体系中的 Guardrails、OPA 与 WASI 沙箱如何协同工作？",
+            "back": "Guardrails 作为外围护栏负责输入校验、输出敏感词过滤与基础权限边界；OPA（开放策略引擎）用声明式策略规则精细控制“谁能访问哪些数据与工具”；WASI 沙箱则在执行层隔离不受信任的工具代码，限制其文件系统与网络访问。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 AI Agent 架构中，Temporal 工作流引擎实现「服务崩溃重启后跳过已完成步骤、继续断点执行」的核心机制叫什么？",
+            "kind": "concept",
+            "question": "在 AI Agent 分布式容错体系中，以下关于熔断器（Circuit Breaker）与背压（Backpressure）区别的表述哪项最准确？",
             "options": [
-              "A. Deterministic Replay（确定性重放）",
-              "B. Streaming（流式响应）",
-              "C. Summarization（摘要压缩）"
+              "A. 熔断器只用于限制单个用户的每日 Token 额度，背压只用于加密跨服务网络通信",
+              "B. 熔断器在下游故障率超阈值时主动切断请求实现快速失败并半开试探恢复，防雪崩；背压则是下游过载时向上游传递“减速”流控信号，防生产速度超过消费能力",
+              "C. 两者完全等价，只是分别在同步调用和异步流式调用中的不同命名习惯"
             ],
-            "answer_index": 0,
-            "explanation": "Deterministic Replay 是 Temporal 的核心特性：工作流从检查点重放时保证相同输入产生相同结果，从而安全跳过已完成的步骤。"
+            "answer_index": 1,
+            "explanation": "熔断器面向“下游持续故障时的快速止损与自愈试探”，背压面向“下游过载时的速率匹配与流控”，二者常在生产系统中协同使用。"
           },
           {
             "id": "q2",
-            "question": "以下哪一组术语全部属于「安全隔离与策略治理」技术栈？",
+            "kind": "concept",
+            "question": "在持久化工作流架构中，幂等性（Idempotency）与确定性重放（Deterministic Replay）之间是什么协作关系？",
             "options": [
-              "A. WASI、Sandbox、OPA、Guardrails",
-              "B. RAG、Embedding、Vector Database、Caching",
-              "C. Backpressure、Circuit Breaker、Tracing、Metrics"
+              "A. 确定性重放负责崩溃后从检查点安全跳过已完成步骤，而幂等性（如绑定唯一请求 ID）确保外部副作用操作在网络超时重试时不会产生重复扣款或重复写入",
+              "B. 只要开启了确定性重放，所有外部 API 调用就会自动具备幂等性，无需再设计去重键",
+              "C. 幂等性仅适用于内存缓存读取，与分布式工作流崩溃恢复无关"
             ],
             "answer_index": 0,
-            "explanation": "WASI/Sandbox 负责代码执行隔离，OPA 使用 Rego 定义策略，Guardrails 负责输入输出与权限护栏约束。"
+            "explanation": "确定性重放保护工作流自身的状态机演进，但当某一步在调用外部服务后、记录结果前崩溃重试时，仍必须依赖外部操作的幂等性防止重复副作用。"
           },
           {
             "id": "q3",
-            "question": "当下游 LLM Service 过载返回 429，上游 Orchestrator 主动放缓发送新请求，这种流控机制对应哪个术语？",
+            "kind": "scenario",
+            "title": "企业级知识库 Agent 全链路慢查询与越权治理",
+            "context": "一家金融企业的客服与分析 Agent 近期同时面临两个问题：一是部分请求耗时长达 15 秒，却分不清慢在网关、编排器、向量检索还是大模型本身；二是普通研发人员通过对话诱导 Agent 查询到了仅限财务部查看的报表数据。",
+            "constraints": ["需精确定位每跳耗时瓶颈", "必须强制执行按部门的数据访问策略", "对现有业务代码侵入尽量小"],
+            "question": "以下哪套架构能力组合最精准地对症下药？",
             "options": [
-              "A. Backpressure（背压）",
-              "B. Handoff（任务交接）",
-              "C. Batch Processing（批处理）"
+              "A. 仅靠增大模型的上下文窗口长度，并在系统提示词中写明“请勿向非财务人员透露财务报表”",
+              "B. 引入批处理（Batch Processing）合并用户请求，并使用 WASI 沙箱隔离所有纯文本问答",
+              "C. 引入分布式追踪（Tracing）与指标监控（Metrics）观测 Gateway→Orchestrator→RAG→LLM 全链路各跳耗时，并在权限层引入策略引擎（OPA）与 Guardrails 强制拦截越权查询"
             ],
-            "answer_index": 0,
-            "explanation": "Backpressure 是下游向上游发出「慢下来」信号的流控机制，防止生产者速度超过消费者处理能力导致系统崩溃。"
+            "answer_index": 2,
+            "explanation": "精确定位跨服务耗时瓶颈依赖可观测性中的分布式追踪与指标监控；而企业级越权控制绝不能只靠提示词软约束，必须由策略引擎（OPA）与护栏（Guardrails）在执行前硬拦截。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "系统提示词属于概率性软约束，极易被提示词注入绕过；增大上下文窗口反而可能进一步拖慢延迟，且无法定位耗时瓶颈。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "批处理适合离线吞吐优化而非在线低延迟排障，WASI 沙箱解决的是不受信任代码执行隔离，无法直接替代细粒度部门数据授权策略。"
+              },
+              {
+                "verdict": "best",
+                "detail": "Tracing + Metrics 直接拆解每段调用耗时，OPA + Guardrails 用确定性策略规则守住“财务数据仅财务部门可访问”的合规底线。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "在扩展机制中，MCP、Skills、Hooks 三者的核心定位分别是什么？",
+            "kind": "scenario",
+            "title": "跨部门 Agent 工具接入与合规审计架构选型",
+            "context": "公司有 5 个不同业务的 Agent，都需要接入内部的 Jira、Confluence 和 GitLab，同时安全合规团队要求：所有 Agent 在调用任何外部工具前必须统一记录工具名与参数审计日志，并在模型返回后自动脱敏手机号与身份证号。",
+            "constraints": ["避免 5 个 Agent 重复造轮子", "审计与脱敏逻辑统一收口", "支持未来平滑接入更多外部系统"],
+            "question": "哪种扩展机制组合最符合现代 Agent 架构最佳实践？",
             "options": [
-              "A. MCP 标准化外部工具/数据源协议，Skills 封装可复用领域提示词+工具+工作流，Hooks 负责执行关键节点的事件回调",
-              "B. 三者完全等价，只是不同语言的叫法",
-              "C. MCP 负责向量存储，Skills 负责计费，Hooks 负责沙箱隔离"
+              "A. 让 5 个 Agent 各自硬编码 Jira/Confluence/GitLab 的 HTTP 客户端，并在每个业务 Prompt 里叮嘱模型自行隐去敏感信息",
+              "B. 通过 MCP 协议标准化暴露 Jira/Confluence/GitLab 工具供各 Agent 统一发现调用，利用 Hooks 在工具调用前与模型响应后统一注入审计日志与敏感信息脱敏逻辑",
+              "C. 为 5 个 Agent 建立点对点（P2P）通信网络，让它们互相抽查对方的聊天记录完成脱敏"
             ],
-            "answer_index": 0,
-            "explanation": "MCP 解决标准化连接外部工具与数据源，Skills 封装跨 Agent 复用的领域能力包，Hooks 在如 `before_tool_call` 等生命周期节点注入审计/过滤逻辑。"
+            "answer_index": 1,
+            "explanation": "MCP 负责标准化解耦外部工具连接，避免各 Agent 重复开发适配层；Hooks 则在确定性的生命周期切面统一落盘审计日志与执行输出脱敏，可靠且可维护。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "各业务重复造轮子维护成本极高，且靠 Prompt 叮嘱模型做隐私脱敏存在漏网风险，无法满足硬性合规审计要求。"
+              },
+              {
+                "verdict": "best",
+                "detail": "MCP 统一外部工具协议层，Hooks 在 `before_tool_call` 与 `after_llm_response` 节点确定性执行审计与脱敏，职责清晰、扩展性强。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "P2P 协作适合动态自组织任务而非确定性安全合规切面，互相抽查既增加大量无效 token 开销又无法保证零漏审。"
+              }
+            ]
           }
         ]
       }

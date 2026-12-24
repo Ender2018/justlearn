@@ -5,7 +5,13 @@
   "tl_dr": "规划模式让智能体从被动响应升级为目标导向的战略执行者：给定初始状态与目标约束，自主拆解可执行子步骤并在遇阻时动态重规划，涵盖 CrewAI 顺序规划、Google DeepResearch 异步迭代检索与 OpenAI Deep Research API 透明推理全流程。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%206_%20Planning",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["AI Agent", "设计模式", "Planning", "CrewAI", "DeepResearch"],
+  "tags": [
+    "AI Agent",
+    "设计模式",
+    "Planning",
+    "CrewAI",
+    "DeepResearch"
+  ],
   "reading_minutes": 10,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,34 +47,50 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（原理 · 实战 · 标杆 · 速览）",
+      "nav_label": "全章深度拆解（原理 · 工业级标杆 · 选型法则）",
       "payload": {
         "items": [
           {
-            "title": "6.1 模式原理、灵活性权衡与四大业务场景",
+            "title": "1. 模式原理、灵活性权衡与四大业务场景",
             "summary": "规划智能体就像受托处理复杂目标的专家——你只需定义目标与约束（What），由它自主探索从初始状态到目标状态的最优行动序列（How），并在遭遇外部环境变化时重规划绕过障碍。但它不是万能银弹，必须权衡灵活性与可预测性。",
             "table": {
-              "headers": ["业务领域", "典型案例", "规划拆解逻辑", "核心价值"],
+              "headers": [
+                "业务领域",
+                "典型案例",
+                "规划拆解逻辑",
+                "核心价值"
+              ],
               "rows": [
-                ["过程任务自动化", "新员工入职流程", "创建系统账号 → 分配培训模块 → 跨部门协调", "管理步骤间依赖关系与多系统工具编排"],
-                ["机器人与自主导航", "实体机器人 / 虚拟导航", "在环境约束（避障、交规）下遍历状态空间", "联合优化时间、能耗等指标到达目标状态"],
-                ["结构化信息综合", "竞品分析 / 学术文献综述", "信息收集 → 数据总结 → 内容结构化 → 迭代完善", "自动化搜索-过滤瓶颈，减少人工选择偏差"],
-                ["多步客户支持", "复杂故障排查与升级", "系统性诊断 → 实施修复方案 → 必要时升级人工", "用连贯的多步策略替代单轮被动应答"]
+                [
+                  "过程任务自动化",
+                  "新员工入职流程",
+                  "创建系统账号 → 分配培训模块 → 跨部门协调",
+                  "管理步骤间依赖关系与多系统工具编排"
+                ],
+                [
+                  "机器人与自主导航",
+                  "实体机器人 / 虚拟导航",
+                  "在环境约束（避障、交规）下遍历状态空间",
+                  "联合优化时间、能耗等指标到达目标状态"
+                ],
+                [
+                  "结构化信息综合",
+                  "竞品分析 / 学术文献综述",
+                  "信息收集 → 数据总结 → 内容结构化 → 迭代完善",
+                  "自动化搜索-过滤瓶颈，减少人工选择偏差"
+                ],
+                [
+                  "多步客户支持",
+                  "复杂故障排查与升级",
+                  "系统性诊断 → 实施修复方案 → 必要时升级人工",
+                  "用连贯的多步策略替代单轮被动应答"
+                ]
               ]
             },
             "tip": "选型铁律（Flexibility vs. Predictability）：在决定是否上 Planning 之前只问一个问题——“How 是已经确定且可重复的，还是必须在运行时动态发现的？”已知流程硬上规划只会增加不确定性、延迟和成本。"
           },
           {
-            "title": "6.2 实战代码（一）：CrewAI 显式规划与顺序执行",
-            "summary": "原书演示如何用 CrewAI 的单智能体（`planner_writer_agent`）配合结构化 `Task` 定义，强制 LLM 先产出项目符号大纲（`### Plan`），再严格依据该计划撰写约 200 词摘要（`### Summary`），通过 `Process.sequential` 完成“先规划后执行”。",
-            "code": "from dotenv import load_dotenv\nfrom crewai import Agent, Task, Crew, Process\nfrom langchain_openai import ChatOpenAI\n\nload_dotenv()\nllm = ChatOpenAI(model=\"gpt-4-turbo\")\n\nplanner_writer_agent = Agent(\n    role=\"Article Planner and Writer\",\n    goal=\"Plan and then write a concise, engaging summary on a specified topic.\",\n    backstory=(\n        \"You are an expert technical writer and content strategist. \"\n        \"Your strength lies in creating a clear, actionable plan before writing.\"\n    ),\n    verbose=True,\n    allow_delegation=False,\n    llm=llm,\n)\n\ntopic = \"The importance of Reinforcement Learning in AI\"\nhigh_level_task = Task(\n    description=(\n        f\"1. Create a bullet-point plan for a summary on the topic: '{topic}'.\\n\"\n        f\"2. Write the summary based on your plan, keeping it around 200 words.\"\n    ),\n    expected_output=(\n        \"A final report containing two distinct sections:\\n\\n\"\n        \"### Plan\\n- A bulleted list outlining the main points.\\n\\n\"\n        \"### Summary\\n- A concise and well-structured summary of the topic.\"\n    ),\n    agent=planner_writer_agent,\n)\n\ncrew = Crew(\n    agents=[planner_writer_agent],\n    tasks=[high_level_task],\n    process=Process.sequential,\n)\nresult = crew.kickoff()",
-            "points": [
-              "显式结构约束：`expected_output` 中明确规定 `### Plan` 与 `### Summary` 两段结构，避免模型跳过思考直接生成正文",
-              "显式绑定模型：通过 `llm=ChatOpenAI(model=\"gpt-4-turbo\")` 与 `allow_delegation=False` 确保单 Agent 专注完成规划与写作闭环"
-            ]
-          },
-          {
-            "title": "6.3 工业级标杆一：Google Gemini DeepResearch 架构解析",
+            "title": "2. 工业级标杆一：Google Gemini DeepResearch 架构解析",
             "summary": "Google Gemini DeepResearch 将规划模式推向长时运行（long-running）的自主检索与综合流水线，核心特征是“人机协作定计划 + 异步迭代补缺口 + 批判性综合与完整溯源”。",
             "points": [
               "执行前协作定轨：先将用户提示拆解为多点研究计划并呈现给用户审阅修改，批准后才启动搜索流水线",
@@ -78,21 +100,40 @@
             ]
           },
           {
-            "title": "6.4 实战代码（二）：OpenAI Deep Research API 透明推理与引用提取",
+            "title": "3. 工业级标杆二：OpenAI Deep Research API 与双标杆对比",
             "summary": "OpenAI Deep Research API 通过 `client.responses.create` 提供程序化访问，支持高质量模型 `o3-deep-research-2025-06-26` 与低延迟模型 `o4-mini-deep-research-2025-06-26`，不仅输出带字符区间定位的内联引用（`annotations`），还完整暴露 `reasoning`、`web_search_call` 与 `code_interpreter_call` 等中间步骤，并支持通过 MCP 连接企业私有知识库。",
-            "code": "from openai import OpenAI\n\nclient = OpenAI(api_key=\"YOUR_OPENAI_API_KEY\")\nsystem_message = \"You are a professional researcher preparing a structured, data-driven report with inline citations.\"\nuser_query = \"Research the economic impact of semaglutide on global healthcare systems.\"\n\nresponse = client.responses.create(\n    model=\"o3-deep-research-2025-06-26\",\n    input=[\n        {\"role\": \"developer\", \"content\": [{\"type\": \"input_text\", \"text\": system_message}]},\n        {\"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": user_query}]},\n    ],\n    reasoning={\"summary\": \"auto\"},\n    tools=[{\"type\": \"web_search_preview\"}],  # 可选追加 code_interpreter 或自定义 MCP 工具\n)\n\nfinal_report = response.output[-1].content[0].text\n# 1. 提取内联引用与元数据\nfor citation in response.output[-1].content[0].annotations:\n    cited_text = final_report[citation.start_index:citation.end_index]\n    print(citation.title, citation.url, cited_text)\n\n# 2. 审查透明中间步骤（推理摘要 / 实际搜索词 / 代码执行）\nfor step_type in (\"reasoning\", \"web_search_call\", \"code_interpreter_call\"):\n    step = next((item for item in response.output if item.type == step_type), None)\n    if step:\n        print(step_type, step)",
             "table": {
-              "headers": ["对比维度", "Google Gemini DeepResearch", "OpenAI Deep Research API"],
+              "headers": [
+                "对比维度",
+                "Google Gemini DeepResearch",
+                "OpenAI Deep Research API"
+              ],
               "rows": [
-                ["交互形态", "异步受管长时任务，执行前支持人类审批/修改计划", "程序化 `responses.create` 调用，支持 `o3` / `o4-mini` 选型"],
-                ["过程透明度", "展示检索过程与完整参考来源列表", "暴露 `reasoning`、`web_search_call`、`code_interpreter_call` 细粒度对象"],
-                ["引用溯源", "交互式多页报告、图表、音频概述与来源链接", "精确到 `start_index..end_index` 字符跨度的 `annotations` 元数据"],
-                ["私域扩展", "支持融合用户上传的私有文档", "原生支持 MCP 协议连接内部知识库与专有数据源"]
+                [
+                  "交互形态",
+                  "异步受管长时任务，执行前支持人类审批/修改计划",
+                  "程序化 `responses.create` 调用，支持 `o3` / `o4-mini` 选型"
+                ],
+                [
+                  "过程透明度",
+                  "展示检索过程与完整参考来源列表",
+                  "暴露 `reasoning`、`web_search_call`、`code_interpreter_call` 细粒度对象"
+                ],
+                [
+                  "引用溯源",
+                  "交互式多页报告、图表、音频概述与来源链接",
+                  "精确到 `start_index..end_index` 字符跨度的 `annotations` 元数据"
+                ],
+                [
+                  "私域扩展",
+                  "支持融合用户上传的私有文档",
+                  "原生支持 MCP 协议连接内部知识库与专有数据源"
+                ]
               ]
             }
           },
           {
-            "title": "6.5 At a Glance 架构法则、工程坑与原书参考文献",
+            "title": "4. At a Glance 架构法则、工程坑与原书参考文献",
             "summary": "总结规划模式的问题背景（What）、解决方案（Why）与实践建议（Rule of Thumb），并收录原书全部参考文献。",
             "points": [
               "What（问题背景）：复杂多面请求无法靠单次动作解决，缺乏前瞻性与步骤分解会导致遗漏依赖、结果残缺或错误",
@@ -122,58 +163,207 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步对比（CrewAI vs OpenAI Deep Research）",
+      "payload": {
+        "summary": "从轻量单智能体显式规划到工业级深度研究 API：切换标签查看 CrewAI `Process.sequential` 两段式先规划后写作，以及 OpenAI Deep Research API 的透明推理步骤与内联引用提取。",
+        "tabs": [
+          {
+            "id": "crewai",
+            "label": "CrewAI · 显式先规划后写作",
+            "language": "python",
+            "code": "from dotenv import load_dotenv\nfrom crewai import Agent, Task, Crew, Process\nfrom langchain_openai import ChatOpenAI\n\nload_dotenv()\nllm = ChatOpenAI(model=\"gpt-4-turbo\")\n\nplanner_writer_agent = Agent(\n    role=\"Article Planner and Writer\",\n    goal=\"Plan and then write a concise, engaging summary on a specified topic.\",\n    backstory=(\n        \"You are an expert technical writer and content strategist. \"\n        \"Your strength lies in creating a clear, actionable plan before writing.\"\n    ),\n    verbose=True,\n    allow_delegation=False,\n    llm=llm,\n)\n\ntopic = \"The importance of Reinforcement Learning in AI\"\nhigh_level_task = Task(\n    description=(\n        f\"1. Create a bullet-point plan for a summary on the topic: '{topic}'.\\n\"\n        f\"2. Write the summary based on your plan, keeping it around 200 words.\"\n    ),\n    expected_output=(\n        \"A final report containing two distinct sections:\\n\\n\"\n        \"### Plan\\n- A bulleted list outlining the main points.\\n\\n\"\n        \"### Summary\\n- A concise and well-structured summary of the topic.\"\n    ),\n    agent=planner_writer_agent,\n)\n\ncrew = Crew(\n    agents=[planner_writer_agent],\n    tasks=[high_level_task],\n    process=Process.sequential,\n)\nresult = crew.kickoff()",
+            "steps": [
+              {
+                "title": "Step 1 · 显式绑定模型并锁定单智能体闭环",
+                "lines": [
+                  6,
+                  18
+                ],
+                "note": "通过 `llm=ChatOpenAI(model=\"gpt-4-turbo\")` 与 `allow_delegation=False` 确保单个 `planner_writer_agent` 专注完成“先规划后写作”闭环，不产生多余委派开销。"
+              },
+              {
+                "title": "Step 2 · 用 expected_output 强制两段式规划结构",
+                "lines": [
+                  21,
+                  32
+                ],
+                "note": "在 `description` 与 `expected_output` 中显式规定先产出 `### Plan` 项目符号大纲，再严格按大纲撰写约 200 词 `### Summary`，防止模型跳过思考直接写正文。"
+              },
+              {
+                "title": "Step 3 · 顺序流程触发执行",
+                "lines": [
+                  34,
+                  39
+                ],
+                "note": "使用 `Process.sequential` 即可在最小代码量下激发结构化规划行为，是轻量规划任务的低复杂度落地范式。"
+              }
+            ]
+          },
+          {
+            "id": "openai-deep-research",
+            "label": "OpenAI · Deep Research API 透明推理与溯源",
+            "language": "python",
+            "code": "from openai import OpenAI\n\nclient = OpenAI(api_key=\"YOUR_OPENAI_API_KEY\")\nsystem_message = \"You are a professional researcher preparing a structured, data-driven report with inline citations.\"\nuser_query = \"Research the economic impact of semaglutide on global healthcare systems.\"\n\nresponse = client.responses.create(\n    model=\"o3-deep-research-2025-06-26\",\n    input=[\n        {\"role\": \"developer\", \"content\": [{\"type\": \"input_text\", \"text\": system_message}]},\n        {\"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": user_query}]},\n    ],\n    reasoning={\"summary\": \"auto\"},\n    tools=[{\"type\": \"web_search_preview\"}],  # 可选追加 code_interpreter 或自定义 MCP 工具\n)\n\nfinal_report = response.output[-1].content[0].text\n# 1. 提取内联引用与元数据\nfor citation in response.output[-1].content[0].annotations:\n    cited_text = final_report[citation.start_index:citation.end_index]\n    print(citation.title, citation.url, cited_text)\n\n# 2. 审查透明中间步骤（推理摘要 / 实际搜索词 / 代码执行）\nfor step_type in (\"reasoning\", \"web_search_call\", \"code_interpreter_call\"):\n    step = next((item for item in response.output if item.type == step_type), None)\n    if step:\n        print(step_type, step)",
+            "steps": [
+              {
+                "title": "Step 1 · 配置研究模型、推理摘要与外部工具",
+                "lines": [
+                  7,
+                  15
+                ],
+                "note": "高质量场景选 `o3-deep-research-2025-06-26`（低延迟可选 `o4-mini-deep-research-2025-06-26`）；必须显式配置 `web_search_preview` 工具，并可按需追加 `code_interpreter` 或 MCP 接入企业私有数据源。"
+              },
+              {
+                "title": "Step 2 · 提取字符级精度的内联引用元数据",
+                "lines": [
+                  17,
+                  21
+                ],
+                "note": "遍历 `annotations` 并通过 `start_index:end_index` 切片，将报告中的每个论断精确映射回原始标题与 URL，满足高合规审计需求。"
+              },
+              {
+                "title": "Step 3 · 审计透明中间推理与搜索轨迹",
+                "lines": [
+                  23,
+                  27
+                ],
+                "note": "从 `response.output` 中检查 `reasoning`、`web_search_call` 与 `code_interpreter_call` 对象，让长时规划过程可观测、可调试，避免幻觉查询黑盒运行。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "架构选型",
+            "front": "决定选用“动态规划智能体（Planning）”还是“固定工作流”的唯一核心判据是什么？",
+            "back": "问自己一个问题：“实现目标的方法（How）是已经明确且可重复的，还是必须在运行时动态探索发现的？”已知流程硬上 Planning 只会引入不确定性、延迟和成本；只有目标开放、需根据反馈动态重规划时才用 Planning。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "核心机制",
+            "front": "Google Gemini DeepResearch 如何同时保障数百个来源的长时研究既贴合意图又具备高容错？",
+            "back": "1) 执行前先生成多点研究计划交由人类审阅修改定轨；2) 批准后进入异步长时搜索-分析循环，动态优化查询词、主动补齐知识缺口并抵御单点故障；3) 最终输出批判性综合的交互式带引用报告。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "核心机制",
+            "front": "企业级深度研究（Deep Research）规划智能体在“过程可审计性”与“私域数据融合”上应具备哪两项关键工程能力？",
+            "back": "1) 透明度与溯源：结构化暴露中间推理、检索词与代码计算轨迹，并输出精确到片段/字符级的内联引用标注；2) 私域扩展：通过标准化工具协议（如 MCP）安全接入企业内部知识库与专有数据源，与公网检索协同综合。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "工程避坑",
+            "front": "落地规划模式时最容易踩的 3 个工程大坑是什么？",
+            "back": "1) 对确定性强的常规流程盲目上动态规划导致稳定性骤降；2) 忽视中间推理与搜索轨迹的可观测性，难以排查幻觉查询；3) 长时多步研究未采用异步解耦，极易因同步请求超时造成单点失败。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "原书指出，决定选用“动态规划智能体（Planning）”还是“固定工作流执行智能体”最核心的判断标准是什么？",
+            "kind": "concept",
+            "question": "在评估是否引入规划模式（Planning）时，原书强调的核心权衡（Flexibility vs. Predictability）指的是什么？",
             "options": [
-              "A. 底层 LLM 的上下文窗口是否大于 128K",
-              "B. 实现目标的方法（How）是必须在运行时探索发现的，还是已经明确且可重复的",
-              "C. 任务是否需要调用 Python 代码解释器",
-              "D. 系统是否部署在云端容器中"
+              "A. 模型参数量越大就越应该使用规划模式，小参数模型只能用固定工作流",
+              "B. 当实现路径（How）明确且可重复时，应优先用固定工作流限制自主权以换取确定性与稳定性；只有当 How 未知、需在运行时探索并遇阻重规划时才启用 Planning",
+              "C. 规划模式生成的初始计划一旦确定就必须严格按脚本执行，不允许在运行中修改"
             ],
             "answer_index": 1,
-            "explanation": "当解决方案已充分理解且可重复时，固定工作流可限制自主权、降低不确定性并保证一致性；只有当“How”未知且需根据反馈动态调整时才应采用 Planning。"
+            "explanation": "计划只是起点而非死脚本；但自主探索必然伴随不确定性与延迟开销，因此已知可重复流程应坚持固定工作流。"
           },
           {
             "id": "q2",
-            "question": "在 Google Gemini DeepResearch 的架构设计中，哪两项机制共同保障了数百个来源的深度研究既贴合用户意图又具备高容错性？",
+            "kind": "concept",
+            "question": "在工业级深度研究（Deep Research）规划智能体架构中，以下哪项关于“计划审阅、异步执行与过程透明”的协同设计最准确？",
             "options": [
-              "A. 禁用所有外部搜索工具，仅靠模型参数记忆单轮输出",
-              "B. 执行前向用户展示研究计划供审阅修改，并在批准后通过异步长时流水线迭代搜索与填补知识缺口",
-              "C. 每次搜索前强制重启模型权重以清除缓存",
-              "D. 仅抓取每个网页的标题而忽略正文核验"
+              "A. 深度研究只能检索公开互联网网页，为防数据泄露绝不支持融合企业内部私有知识库",
+              "B. 执行前由人类审阅修改研究计划以定轨，批准后通过异步长时循环动态补齐知识缺口，并持久化中间推理/检索轨迹与细粒度引用标注以支持审计溯源",
+              "C. 为了让用户最快看到结果，应采用单次同步 HTTP 请求一次性完成上百个网页检索与报告撰写，且隐藏所有中间搜索步骤"
             ],
             "answer_index": 1,
-            "explanation": "DeepResearch 先拆解多点计划让用户协作定轨，再通过异步长时流水线抵御单点故障，持续识别知识缺口、交叉验证并输出带引用的结构化报告。"
+            "explanation": "先审计划防跑偏、异步长时循环抵御超时与单点故障、暴露中间轨迹与细粒度引用保障可审计性，且现代深度研究架构均支持通过私域连接（如 MCP）融合内部数据。"
           },
           {
             "id": "q3",
-            "question": "相比 ChatGPT 网页端的抽象封装，OpenAI Deep Research API 为开发者带来的核心工程优势不包括以下哪一项？",
-            "options": [
-              "A. 暴露 `reasoning`、`web_search_call`、`code_interpreter_call` 等中间步骤便于调试与审计",
-              "B. 在 `annotations` 中提供精确到字符起止索引（`start_index`–`end_index`）的内联引用元数据",
-              "C. 支持通过 MCP 协议连接企业私有知识库，将公网研究与内部数据融合",
-              "D. 完全不需要任何工具配置就能离线访问实时互联网数据"
+            "kind": "scenario",
+            "title": "新员工入职自动化：固定流程还是动态规划？",
+            "context": "HR 团队希望自动化新员工入职：95% 的标准岗位严格按照“开邮箱 → 建 SSO → 分配 3 门必修课 → 发欢迎邮件”4 步固定顺序执行，零容错；但另有 5% 的外籍高管入职涉及签证、跨国税务、保密审批等动态变化条件。",
+            "constraints": [
+              "95% 常规入职要求 100% 确定性",
+              "5% 特殊入职条件动态变化",
+              "严控误操作风险"
             ],
-            "answer_index": 3,
-            "explanation": "调用 Deep Research API 时必须显式配置 `web_search_preview` 等工具（并可选加 `code_interpreter` 或 MCP），模型不能无工具离线获取实时网络信息。"
+            "question": "最稳健的企业级架构方案是哪一项？",
+            "options": [
+              "A. 入口路由分流：95% 常规入职走确定性固定工作流（Prompt Chaining / 规则脚本）保稳定性，仅对 5% 复杂多变的特殊入职启用 Planning 智能体（并加人工审阅计划节点）",
+              "B. 全部 100% 统一交给自主 Planning 智能体自由探索执行，以保持架构单一",
+              "C. 放弃自动化，让单轮问答聊天机器人给 HR 输出操作清单由人工手工逐项点击"
+            ],
+            "answer_index": 0,
+            "explanation": "遵循 Flexibility vs. Predictability 铁律：已知可重复的 95% 流程用固定工作流保确定性，仅将规划自主权留给真正需要动态适应的 5% 长尾场景，并加人工审阅把关。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "完美结合路由与规划模式的边界法则：常规流程零不确定性，特殊场景享有动态拆解与重规划能力，且人类审阅计划兜底高风险操作。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "对 95% 高度确定且零容错的标准入职盲目引入动态规划，会无谓增加延迟、成本与跳过必要步骤的合规风险。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "确实没有误操作风险，但完全放弃了流程自动化收益，无法解决 95% 常规入职的人力瓶颈。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "在原书的 CrewAI 单智能体规划示例中，是如何引导 `planner_writer_agent` 遵循“先规划后写作”流程的？",
-            "options": [
-              "A. 在 `Task` 的 `description` 与 `expected_output` 中明确要求先输出 `### Plan` 大纲再基于计划输出 `### Summary`",
-              "B. 开启 `allow_delegation=True` 让智能体自动创建 10 个子智能体",
-              "C. 使用 `Process.hierarchical` 并配置强化学习奖励模型",
-              "D. 在系统环境变量中设置 `CREW_FORCE_PLAN=1`"
+            "kind": "scenario",
+            "title": "医药行业竞争格局深度研究平台架构设计",
+            "context": "咨询公司要构建面向分析师的深度研究平台：需要结合公网最新临床论文与公司内部私有数据库生成带精确引用溯源的报告，单次研究可能检索上百个来源耗时 5–10 分钟，且分析师要求能审计每条结论的搜索词与推理依据。",
+            "constraints": [
+              "耗时 5–10 分钟防超时",
+              "公网 + 内部私域融合",
+              "结论需精确溯源与过程可审计"
             ],
-            "answer_index": 0,
-            "explanation": "原书示例明确将 `allow_delegation=False`、`process=Process.sequential`，通过在任务描述和预期输出模板中显式规定规划与写作两阶段来激发规划行为。"
+            "question": "以下哪种架构设计最满足全部生产约束？",
+            "options": [
+              "A. 在 HTTP 同步请求中阻塞等待单次大模型调用，直接靠模型参数记忆生成长文报告",
+              "B. 采用异步任务队列解耦长时研究，接入支持私域工具协议（如 MCP）的深度研究规划流水线，持久化中间推理与检索轨迹，并基于细粒度引用元数据渲染可点击溯源链接",
+              "C. 用轻量单智能体关闭工具调用与外部检索，直接输出一段 200 字结构化摘要以满足低延迟"
+            ],
+            "answer_index": 1,
+            "explanation": "异步解耦解决 5–10 分钟长时研究的超时与容错问题，标准私域连接实现私域+公网融合，中间轨迹与细粒度引用满足严格审计与溯源。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "同步阻塞必然触发网关超时与单点失败，且靠参数记忆既无最新论文也无法提供真实可核验的引用来源。"
+              },
+              {
+                "verdict": "best",
+                "detail": "完整结合了异步容错解耦、公私域融合检索、过程轨迹可审计与细粒度引用溯源四大工业级深度研究能力。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "关闭检索的轻量摘要无法支撑上百个来源的迭代研究、私域融合与可审计溯源报告。"
+              }
+            ]
           }
         ]
       }

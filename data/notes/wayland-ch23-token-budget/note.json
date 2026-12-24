@@ -171,54 +171,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "为什么生产级 AI Agent 不能只靠单一全局上限控制成本，而需要 Task、Session、Agent 三级预算协同？",
+            "back": "Task 级防止单个失控任务刷爆账单；Session 级防止多轮小任务累计超支；Agent 级在多智能体协作时防止某一个子 Agent 独占全部配额（通常还需为综合阶段预留 10–20% 缓冲）。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "架构权衡",
+            "front": "面对预算压力，为什么“熔断器 → 三级预算 → 背压减速”三道防线顺序叠加优于一刀切的硬拒绝？",
+            "back": "用户级熔断器先拦截连续超支的异常流量（紧急刹车）；三级预算支持预警、人工审批与硬上限三种策略；背压在接近上限（如 80% 起）渐进减速，实现优雅降级而非粗暴报错，兼顾钱包安全与用户体验。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "生产避坑",
+            "front": "在持久化工作流中，为什么预算背压的等待延迟必须在编排层（如 `workflow.Sleep`）执行，严禁在执行节点（Activity）里同步休眠？",
+            "back": "预算吃紧时恰是背压高发期，若在 Activity 里同步 `time.Sleep`，大量减速请求会瞬间占满有限的 Worker 槽位引发集群雪崩；编排层休眠不占 Worker 槽位，且天然支持确定性重放与随时取消。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "财务精准度",
+            "front": "为什么 Agent 成本核算必须将 Input 与 Output Token 分离计费，并配合不含重试次数的幂等键记账？",
+            "back": "主流模型的 Output Token 通常比 Input 贵 2–5 倍，合并单价估算易偏差 30% 以上；而网络抖动会触发工作流重试，只有用“运行 ID + 活动 ID”（不含 Attempt）做幂等键，才能防止同一笔调用被重复计费。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Temporal + Shannon 架构中，为什么背压延迟必须在 Workflow 层用 `workflow.Sleep`，而不能在检查预算的 Activity 里直接 `time.Sleep`？",
+            "kind": "concept",
+            "question": "在持久化工作流中，为防止网络抖动重试导致同一笔 LLM 调用被重复计入预算账单，记账幂等键应如何设计？",
             "options": [
-              "A. Activity 里的 `time.Sleep` 会持续占用有限的 Worker 槽位，在背压高发期迅速耗尽 Worker；`workflow.Sleep` 是确定性的、不占槽位且支持重放和取消",
-              "B. Go 语言在 Activity 中不支持 `time.Sleep`",
-              "C. `workflow.Sleep` 比 `time.Sleep` 延迟时间更长"
+              "A. 由“工作流运行 ID + 活动 ID + 当前重试次数（Attempt）”拼接，确保每次尝试都有独立记录",
+              "B. 仅由“工作流运行 ID + 活动 ID”组成（严禁包含重试次数），使同一活动的多次重试生成一致的键并自动去重",
+              "C. 由“用户 ID + 毫秒级时间戳”组成，以便按时间窗口合并相邻请求的账单"
             ],
-            "answer_index": 0,
-            "explanation": "预算吃紧时正是背压频繁触发的时刻，如果在 Activity 层 Sleep，大量被减速的请求会瞬间占满 Worker 槽位导致整个集群雪崩。"
+            "answer_index": 1,
+            "explanation": "包含重试次数或时间戳会导致每次重试生成全新 Key，幂等去重彻底失效从而引发双倍甚至多倍扣费。"
           },
           {
             "id": "q2",
-            "question": "为防止 Temporal 重试导致重复计费，设计 `RecordTokenUsage` 的 `IdempotencyKey` 时为什么绝对不能包含 `info.Attempt`？",
+            "kind": "concept",
+            "question": "当预算感知的执行活动已经拿到 LLM 回复，但在最后一步写入用量账单时遭遇临时错误，为什么通常只记录错误日志而不向上抛出异常触发整步重试？",
             "options": [
-              "A. `info.Attempt` 字符串太长会撑爆内存",
-              "B. 每次重试 `info.Attempt` 都会递增，导致每次重试生成不同的 Key，幂等去重失效从而被重复计费",
-              "C. `info.Attempt` 在首次执行时始终为空"
+              "A. 因为用量账单属于非关键统计数据，在任何生产场景下都不影响成本治理",
+              "B. 因为抛出异常会清空工作流的历史事件日志，导致会话上下文丢失",
+              "C. 因为触发整步重试会导致 LLM 被再次调用并产生真实的二次服务商扣费，而幂等键反倒会丢弃第二次记账，造成更严重的成本与对账偏差"
             ],
-            "answer_index": 1,
-            "explanation": "幂等键应由 `WorkflowExecution.RunID + ActivityID` 组成，确保同一 Activity 的多次重试生成完全一致的 Key。"
+            "answer_index": 2,
+            "explanation": "记账幂等键保护的是“账单记录”而非“模型调用”；因记账失败重试整个模型调用活动会直接放大真实费用损失。"
           },
           {
             "id": "q3",
-            "question": "在 `ExecuteAgentWithBudget` 执行完 Agent 后，如果调用 `RecordUsage` 记账失败，Shannon 为什么只记日志而不向上返回 error？",
+            "kind": "scenario",
+            "title": "多智能体并发研究的预算失控与 Worker 槽位雪崩",
+            "context": "某多智能体研究平台上线后，出现单个复杂任务并行派生 10 个子 Agent 刷出 30 倍账单的问题。团队随后在调用 LLM 的 Worker 内部增加了“预算超 80% 时同步休眠 3 秒”的背压，结果高峰期所有 Worker 槽位瞬间被休眠请求占满，整个集群不可用。",
+            "constraints": ["多 Agent 并行协作", "高峰期不耗尽 Worker 槽位", "避免误伤高配额 VIP 客户"],
+            "question": "以下哪种架构重构方案最合适？",
             "options": [
-              "A. 因为记账数据不重要，丢了也没关系",
-              "B. 返回 error 会触发 Temporal 重试整个 Activity，导致 LLM 被再次调用且服务商二次收费，而幂等键又会丢弃第二次记账",
-              "C. 因为 Go 函数不能在末尾返回 error"
+              "A. 建立 Task/Session/Agent 三级预算并按使用比例（如 80%）触发预警与背压，将背压等待移至不占 Worker 槽位的编排层休眠，同时叠加用户级熔断器防连续超支",
+              "B. 将所有用户的单任务上限统一写死为固定绝对值（如 10,000 Token），并将 Worker 内部的同步休眠缩短为 500ms",
+              "C. 取消运行时预算控制与背压，改为每日离线统计账单后再人工封禁超支账号"
             ],
-            "answer_index": 1,
-            "explanation": "幂等键保护的是“用量记录”而不是“模型调用”；如果因记账失败触发整个执行 Activity 重试，会造成更严重的重复调用和真实扣费。"
+            "answer_index": 0,
+            "explanation": "按比例而非绝对值判断保护不同配额等级的用户，编排层休眠彻底释放 Worker 槽位，三级预算叠加熔断器形成完整成本防火墙。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "同时解决了多 Agent 预算独占、Worker 槽位耗尽雪崩以及 VIP 配额差异化三个核心问题。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "写死绝对值会误伤高配额 VIP 用户，且在 Worker 内同步休眠无论长短都会在高并发背压期继续占用槽位。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "离线对账虽不影响在线 Worker 吞吐，但无法阻止单日内失控 Agent 刷出数万美元账单，缺乏实时止损能力。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "Shannon 在 `parallel.go` 和 `sequential.go` 中加入 `if budgetPerAgent <= 0`（Guard Pattern）是为了解决什么问题？",
+            "kind": "scenario",
+            "title": "多模型路由成本估算失真与双路径重复记账",
+            "context": "平台同时接入了云端大模型（Output 单价是 Input 的 5 倍）与本地自托管模型（零 API 费用）。财务对账发现系统账单与实际费用偏差超 35%，且在启用预算控制的并行流水线中，同一笔执行被活动层与编排层各记了一次账。",
+            "constraints": ["云端与本地模型混用", "账单误差需压至极低", "预算功能支持按需开关"],
+            "question": "应如何根治这两个账单准确性问题？",
             "options": [
-              "A. 防止当预算启用时，Activity 内部与 Workflow Pattern 层同时记录 Token 用量导致双倍记账",
-              "B. 当预算为负数时自动给用户退款",
-              "C. 强制所有任务都禁用预算控制"
+              "A. 统一按行业平均合并单价估算所有模型成本，并在前端展示账单时直接除以 2 抵消重复记账",
+              "B. 彻底删除编排层的补记逻辑，凡是未启用预算的任务一律放弃 Token 成本统计",
+              "C. 采用 Input/Output 分离计费（支持本地零成本与默认单价多级回退），并在编排层增加互斥守卫（仅在预算禁用时补记）确保双路径绝不重叠"
             ],
-            "answer_index": 0,
-            "explanation": "预算启用时由 `ExecuteAgentWithBudget` 负责记录，预算禁用时才由 Pattern 层补记，通过 Guard 保证双路径互斥、绝不重复。"
+            "answer_index": 2,
+            "explanation": "分离计费消除输入输出价差与本地零成本模型的误差，双路径互斥守卫（Guard Pattern）保证启用与禁用预算两种模式下都恰好记账一次。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "合并单价无法应对 1:5 的输入输出价差与免费本地模型，简单除以 2 更是掩盖 Bug，禁用预算时账单会直接少算一半。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "删除编排层记账虽能消除重复，但会导致未启用预算的流量变成成本黑盒，无法满足全局财务审计需求。"
+              },
+              {
+                "verdict": "best",
+                "detail": "分离计费覆盖云端高价差与本地零成本模型，互斥守卫精确隔离双路径记账，从根源保证账单精准。"
+              }
+            ]
           }
         ]
       }

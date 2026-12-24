@@ -153,54 +153,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "在多租户 SaaS AI Agent 系统中，为什么租户隔离绝不只是“SQL 加个 WHERE 条件”，而是贯穿五层的全链路约束？",
+            "back": "Agent 系统同时横跨认证层、会话存储（Redis）、工作流引擎（Temporal）、向量数据库（Qdrant）与关系数据库（PostgreSQL）。采用低成本共享表方案时，任何一层漏验 `tenant_id` 都会直接击穿隔离边界造成数据泄露。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "安全治理",
+            "front": "当租户 B 携带合法凭证试图访问属于租户 A 的会话或任务时，为什么后端必须返回 `NotFound` 而非 `AccessDenied`？",
+            "back": "返回 `AccessDenied` 会向攻击者暴露“该资源 ID 真实存在只是无权访问”，助长 ID 遍历探测；返回 `NotFound` 实现静默失败，不泄露任何资源存在性信息。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "生产避坑",
+            "front": "在多租户 RAG/Agent 架构中，为什么向量存储层是最容易被遗漏的隔离薄弱点，应如何根治？",
+            "back": "向量相似度检索不像 SQL 那样显式写 WHERE 子句，开发者极易遗忘加租户过滤，导致把他人私有文档召回进当前用户上下文。必须把 `tenant_id` 的强制 `must` Filter 固化为搜索封装的必选默认逻辑。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "安全治理",
+            "front": "多租户系统的 API Key 验证与 `tenant_id` 来源应遵守哪些核心安全准则？",
+            "back": "数据库仅存 API Key 的 SHA-256 哈希（禁止序列化输出），用前 8 位前缀检索并做常量时间比对防时序攻击；`tenant_id` 严格从认证上下文或用户记录推导，绝不信任客户端请求体入参，且生产启动必须阻断跳过认证开关。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "当租户 B 携带合法凭证尝试访问属于租户 A 的 Session 或 Task 时，后端为什么应该返回 `NotFound` 而不是 `AccessDenied`？",
+            "kind": "concept",
+            "question": "在多租户 SaaS AI Agent 架构中，关于租户标识（`tenant_id`）的信任边界与传递原则，以下哪项最安全？",
             "options": [
-              "A. 因为 HTTP 协议没有 403 状态码",
-              "B. 返回 `AccessDenied` 会向攻击者泄露“该资源 ID 真实存在只是无权访问”；返回 `NotFound` 实现静默失败，不暴露任何存在性信息",
-              "C. `NotFound` 的 JSON 字节数更短"
+              "A. 允许客户端在请求体或查询参数中显式传入 `tenant_id`，方便企业用户跨组织切换",
+              "B. 永远从服务端认证层解析的上下文（JWT Claims 或 API Key 关联的用户记录）提取 `tenant_id`，绝不信任客户端入参，且生产启动必须阻断跳过认证的开关",
+              "C. 仅在关系数据库查询层校验 `tenant_id`，会话缓存层与工作流层可共享全局命名空间以简化代码"
             ],
             "answer_index": 1,
-            "explanation": "静默失败（返回 NotFound）是多租户安全设计的标准实践，防止攻击者通过遍历 ID 探测其他租户的数据存在性。"
+            "explanation": "客户端入参可被任意篡改，任何信任客户端传参或漏检某一层的做法都会导致越权访问；服务端认证层是租户归属的唯一可信来源。"
           },
           {
             "id": "q2",
-            "question": "在五层多租户隔离架构中，哪一层最容易被开发者遗漏从而导致跨租户私有文档泄露，以及应如何防护？",
+            "kind": "concept",
+            "question": "在共享集群的多租户 Agent 系统中，为什么提交持久化工作流（如 Temporal）时必须把 `tenant_id` 写入工作流元数据（Memo）？",
             "options": [
-              "A. 向量存储层（如 Qdrant）；因为相似度搜索不像 SQL 那样显式写 WHERE，必须把 `tenant_id` 的 `must` Filter 固化为搜索封装的强制部分",
-              "B. 前端 CSS 样式层；只需改按钮颜色",
-              "C. DNS 解析层；更换域名即可"
+              "A. 因为工作流引擎语法强制要求每个工作流必须传入 `tenant_id` 才能启动",
+              "B. 因为写入工作流 Memo 会自动为底层 PostgreSQL 数据库开启行级安全策略（RLS）",
+              "C. 因为运行中的工作流状态存在工作流引擎自身存储而非业务关系库，只有将 `tenant_id` 写入 Memo，查询任务状态时才能核验租户归属并拦截跨租户探测"
             ],
-            "answer_index": 0,
-            "explanation": "未加 `tenant_id` Filter 的向量检索会扫遍全库所有租户的 Embedding，极易把竞品或他人私有文档召回到当前用户的 RAG 上下文中。"
+            "answer_index": 2,
+            "explanation": "Memo 是工作流引擎承载业务上下文元数据的标准机制；缺少 Memo 会导致任务状态查询接口无法识别工作流归属哪个租户。"
           },
           {
             "id": "q3",
-            "question": "Shannon 在提交 Temporal 工作流时，为什么要把 `tenant_id` 写入 `StartWorkflowOptions.Memo`？",
+            "kind": "scenario",
+            "title": "多租户企业知识库 RAG 跨客户文档泄露排查",
+            "context": "某 SaaS 客服 Agent 平台采用“共享库 + 行级 `tenant_id`”方案，所有 SQL 查询均严格带了 `WHERE tenant_id = ?`。但上线后客户 A 提问时，Agent 的 RAG 回答中竟引用了竞品客户 B 的内部报价单细节。",
+            "constraints": ["零跨租户文档召回", "保留共享集群低成本优势", "建立自动化防复发防线"],
+            "question": "最可能的根因及根治方案是什么？",
             "options": [
-              "A. 为了减少 Temporal 的磁盘占用",
-              "B. Temporal Workflow 状态存在 Temporal 自身存储而非业务关系库中，将 `tenant_id` 存入 Memo 才能在 `GetTaskStatus` 查询工作流状态时核验租户归属",
-              "C. 因为 Temporal 不允许工作流不带 Memo"
+              "A. 向量检索层遗漏了租户过滤：应将 `tenant_id` 的强制 `must` Filter 固化为向量搜索封装的必选部分，并在 CI 流水线加入跨租户集成测试（断言跨租户读会话、查任务、搜向量均返 NotFound 或空集）",
+              "B. 共享表行级隔离在技术上无法保证安全：必须立即为所有免费和中小客户拆分为“每租户独立物理数据库与独立向量集群”",
+              "C. 在最终回复输出前增加一道大模型审核，提示模型“如果发现其他公司的名称请自行删改”"
             ],
-            "answer_index": 1,
-            "explanation": "Memo 是 Temporal 专门用于存储业务上下文元数据的字段，没有 Memo 就无法在工作流层拦截跨租户状态查询。"
+            "answer_index": 0,
+            "explanation": "向量检索是最易漏加租户过滤的环节；把租户 Filter 下沉为搜索封装的强制契约，再配 CI 跨租户自动化测试，既保安全又保共享集群低成本。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "直击向量存储隔离盲区，并通过封装固化与 CI 跨租户回归测试杜绝人为遗漏，完美兼顾安全性与 SaaS 成本模型。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "物理隔离确实最彻底，但对中小客户和免费套餐运维与硬件成本极高，违背了保留共享集群低成本的约束。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "依赖概率性 LLM 在输出端事后删改无法阻止敏感上下文进入推理过程，极易通过提示注入被绕过。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "关于多租户 API Key 验证（`ValidateAPIKey`）与 `tenant_id` 来源，以下哪项做法是正确的？",
+            "kind": "scenario",
+            "title": "SaaS 分层配额与高安全 API Key 体系设计",
+            "context": "平台面向 Free、Pro、Enterprise 三档客户提供程序化 API Key 接入，要求按套餐限制月度 Token、请求速率与向量文档数，同时满足合规要求：即使数据库被拖库也不能泄露明文密钥，且记录最后使用时间不能拖慢主请求。",
+            "constraints": ["三档 Plan 差异化限额", "防拖库与防时序攻击", "不阻塞主请求响应"],
+            "question": "以下哪种架构设计最符合生产最佳实践？",
             "options": [
-              "A. 数据库明文存储 API Key，并允许客户端在请求体中自由指定 `tenant_id`",
-              "B. 仅存储 SHA-256 哈希（结构体标注 `json:\"-\"`）并用前 8 位前缀索引 + 常量时间比对，且 `tenant_id` 严格从认证上下文/用户记录提取而非用户输入",
-              "C. 为了方便联调，生产环境默认保持 `skip_auth: true`"
+              "A. 数据库明文存储 API Key 并建唯一索引加速查询，鉴权通过后同步执行 `UPDATE last_used` 再放行请求",
+              "B. 数据库仅存 API Key 的 SHA-256 哈希（禁止序列化输出）与前 8 位前缀索引，校验时常量时间比对并从用户记录推导租户，通过有界异步队列更新 `last_used`，再按 Plan 核验配额并写审计日志",
+              "C. 将 API Key 与套餐配额直接做 Base64 编码下发给客户端，每次请求仅解码读取不再查库"
             ],
             "answer_index": 1,
-            "explanation": "只存哈希防拖库、常量时间比对防时序攻击、租户严格由认证层绑定并严禁生产开启 `skip_auth`，共同构成认证层防线。"
+            "explanation": "前缀索引 + SHA-256 哈希 + 常量时间比对兼顾性能与防拖库/防时序攻击，异步更新活跃时间不拖慢主链路，配额与审计满足商业化与合规要求。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "明文存储一旦拖库即全员凭证沦陷，且同步写 `last_used` 会在高并发下给数据库制造写热点并拉长主链路延迟。"
+              },
+              {
+                "verdict": "best",
+                "detail": "全面覆盖防拖库、防时序攻击、租户可信推导、异步无阻塞埋点、Plan 配额管控与合规审计。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "Base64 不是加密更无签名校验，客户端可随意篡改配额字段，且完全无法吊销泄露的密钥。"
+              }
+            ]
           }
         ]
       }

@@ -5,7 +5,13 @@
   "tl_dr": "探索与发现模式让智能体跳出静态知识与既定解空间，主动步入未知领域挖掘“未知的未知（Unknown Unknowns）”。原书深度剖析了两大标杆多智能体科研系统：Google Co-Scientist（6 大专职智能体 + Elo 锦标赛 + 测试时计算扩展 + 湿实验室验证）与开源 Agent Laboratory（4 阶段全流程 + 教授/博士后/三方审稿人/ML 与软件工程师学术层级 + AgentRxiv 共享库）。",
   "source_url": "https://adp.xindoo.xyz/bilingual/Chapter%2021_%20Exploration%20and%20Discovery",
   "source_domain": "adp.xindoo.xyz",
-  "tags": ["Agentic Design Patterns", "Exploration", "Google Co-Scientist", "Agent Laboratory", "Multi-Agent"],
+  "tags": [
+    "Agentic Design Patterns",
+    "Exploration",
+    "Google Co-Scientist",
+    "Agent Laboratory",
+    "Multi-Agent"
+  ],
   "reading_minutes": 11,
   "created_at": "2026-12-24",
   "series": "agentic-design-patterns",
@@ -41,24 +47,44 @@
     {
       "id": "sec-concepts",
       "type": "concepts",
-      "nav_label": "全章深度拆解（5 大核心板块）",
+      "nav_label": "全章深度拆解（Co-Scientist · 科研安全 · Agent Lab）",
       "payload": {
         "items": [
           {
-            "title": "21.1 Google Co-Scientist：六智能体架构与生物医学湿实验室突破",
+            "title": "1. Google Co-Scientist：六智能体架构与生物医学湿实验室突破",
             "summary": "Google Research 基于 Gemini 构建的 AI 协同科学家采用主管智能体异步编排 6 大专职智能体，并依托“测试时计算扩展（Test-Time Compute Scaling）”在超过 200 个研究目标上证实：算力投入越大，假设的 Elo 评级与质量持续越高。更重要的是，其发现在三项端到端生物医学实验中获得真实湿实验室验证：",
             "table": {
-              "headers": ["验证领域", "AI Co-Scientist 发现", "端到端湿实验室 / 专家验证结果"],
+              "headers": [
+                "验证领域",
+                "AI Co-Scientist 发现",
+                "端到端湿实验室 / 专家验证结果"
+              ],
               "rows": [
-                ["GPQA 钻石集基准", "内部 Elo 评级与答案准确率高度一致", "取得 78.4% Top-1 准确率，超越 SOTA 模型与专家“最佳猜测”"],
-                ["急性髓系白血病（AML）药物再利用", "提出此前无临床前证据的全新候选药（如 KIRA6）", "体外实验证实 KIRA6 等药物在临床相关浓度下显著抑制多个 AML 细胞系活力"],
-                ["肝纤维化新靶点发现", "识别全新表观遗传修饰靶点及潜在再利用药物", "人类肝脏类器官实验证实对应药物具有显著抗纤维化活性，其中一药已获 FDA 批准用于他症"],
-                ["抗微生物耐药性（cf-PICIs）", "仅用 2 天提出最高分假设：cf-PICIs 通过结合多种噬菌体尾部扩展宿主范围", "独立重现了一个人类科研团队历经十余年才完成的未发表实验突破"]
+                [
+                  "GPQA 钻石集基准",
+                  "内部 Elo 评级与答案准确率高度一致",
+                  "取得 78.4% Top-1 准确率，超越 SOTA 模型与专家“最佳猜测”"
+                ],
+                [
+                  "急性髓系白血病（AML）药物再利用",
+                  "提出此前无临床前证据的全新候选药（如 KIRA6）",
+                  "体外实验证实 KIRA6 等药物在临床相关浓度下显著抑制多个 AML 细胞系活力"
+                ],
+                [
+                  "肝纤维化新靶点发现",
+                  "识别全新表观遗传修饰靶点及潜在再利用药物",
+                  "人类肝脏类器官实验证实对应药物具有显著抗纤维化活性，其中一药已获 FDA 批准用于他症"
+                ],
+                [
+                  "抗微生物耐药性（cf-PICIs）",
+                  "仅用 2 天提出最高分假设：cf-PICIs 通过结合多种噬菌体尾部扩展宿主范围",
+                  "独立重现了一个人类科研团队历经十余年才完成的未发表实验突破"
+                ]
               ]
             }
           },
           {
-            "title": "21.2 增强范式、系统局限与科研安全护栏",
+            "title": "2. 增强范式、系统局限与科研安全护栏",
             "summary": "探索型智能体面对高度开放与高风险的科研领域，必须平衡探索自由度、知识局限与生物/化学安全红线。",
             "points": [
               "科学家在环（Scientist-in-the-Loop）：定位为增强人类认知而非完全替代，人类科学家通过自然语言注入灵感、反馈并引导探索方向",
@@ -67,26 +93,45 @@
             ]
           },
           {
-            "title": "21.3 Agent Laboratory：四阶段自主科研流水线与学术角色分工",
+            "title": "3. Agent Laboratory：四阶段自主科研流水线与学术角色分工",
             "summary": "Samuel Schmidgall 开源的 Agent Laboratory（MIT 协议）模拟真实高校实验室层级，将科研全周期拆分为 4 个阶段：（1）文献综述（检索分析 arXiv）、（2）实验执行（Python 代码生成运行 + Hugging Face 模型调用 + 实时结果迭代）、（3）报告撰写（LaTeX 学术排版与配图）、（4）知识共享（集成去中心化仓库 AgentRxiv，支持智能体间累积迭代）。",
             "table": {
-              "headers": ["智能体角色", "核心职责", "协作机制"],
+              "headers": [
+                "智能体角色",
+                "核心职责",
+                "协作机制"
+              ],
               "rows": [
-                ["Professor Agent", "科研主管：确立研究议程、定义问题、委派任务、整合论文与代码生成 GitHub `README.md`", "把控全局战略与最终成果汇总"],
-                ["Postdoc Agent", "执行主力：负责方案制定（plan formulation）、实验实施与结果解读（results interpretation）", "在多轮迭代中携带上轮代码、实验结果与审稿人反馈持续改进"],
-                ["ReviewersAgent（三方审稿）", "模拟 3 位不同侧重点的严苛审稿人：实验洞察、领域影响力、原创性新思路", "强制输出 THOUGHT + 16 字段结构化 REVIEW JSON（含 1–10 Overall 与严格二元 Accept/Reject）"],
-                ["ML Engineering Agent", "编写简洁清晰的数据预处理与实验代码，整合文献综述与实验计划", "与博士生/软件工程师通过对话式协作迭代代码"],
-                ["SW Engineer Agent", "指导 ML 工程师保持数据准备代码极简、直接贴合实验目标，避免过度复杂化", "代码质量与简洁性把关"]
+                [
+                  "Professor Agent",
+                  "科研主管：确立研究议程、定义问题、委派任务、整合论文与代码生成 GitHub `README.md`",
+                  "把控全局战略与最终成果汇总"
+                ],
+                [
+                  "Postdoc Agent",
+                  "执行主力：负责方案制定（plan formulation）、实验实施与结果解读（results interpretation）",
+                  "在多轮迭代中携带上轮代码、实验结果与审稿人反馈持续改进"
+                ],
+                [
+                  "ReviewersAgent（三方审稿）",
+                  "模拟 3 位不同侧重点的严苛审稿人：实验洞察、领域影响力、原创性新思路",
+                  "强制输出 THOUGHT + 16 字段结构化 REVIEW JSON（含 1–10 Overall 与严格二元 Accept/Reject）"
+                ],
+                [
+                  "ML Engineering Agent",
+                  "编写简洁清晰的数据预处理与实验代码，整合文献综述与实验计划",
+                  "与博士生/软件工程师通过对话式协作迭代代码"
+                ],
+                [
+                  "SW Engineer Agent",
+                  "指导 ML 工程师保持数据准备代码极简、直接贴合实验目标，避免过度复杂化",
+                  "代码质量与简洁性把关"
+                ]
               ]
             }
           },
           {
-            "title": "21.4 Agent Laboratory 实战代码：三方审稿机制与博士后多轮上下文传递",
-            "summary": "为了逼近人类同行评审的立体视角，Agent Laboratory 部署了三位风格迥异的审稿人并要求先写 `THOUGHT` 笔记再输出严格 JSON（禁止 Weak Accept 等模糊骑墙结论，只允许 `Accept` 或 `Reject`）；博士后智能体则在第二轮自动注入历史实验代码、结果与审稿意见实现闭环演进。",
-            "code": "class ReviewersAgent:\n    def __init__(self, model=\"gpt-4o-mini\", openai_api_key=None):\n        self.model, self.openai_api_key = model, openai_api_key\n\n    def inference(self, plan, report):\n        reviewers = [\n            \"Harsh but fair reviewer expecting good experiments that lead to insights.\",\n            \"Harsh and critical reviewer looking for an impactful idea in the field.\",\n            \"Harsh but open-minded reviewer looking for novel ideas not proposed before.\",\n        ]\n        # get_score() 强制模型输出 THOUGHT + 严格 JSON（Summary/Strengths/Weaknesses/.../Decision: Accept|Reject）\n        scores = [\n            get_score(outlined_plan=plan, latex=report, reward_model_llm=self.model,\n                      reviewer_type=r, openai_api_key=self.openai_api_key)\n            for r in reviewers\n        ]\n        return \"\\n\".join(f\"Reviewer #{i+1}:\\n{s}\" for i, s in enumerate(scores))\n\nclass PostdocAgent(BaseAgent):\n    def context(self, phase):\n        prev = f\"Prev code: {self.prev_results_code}\\nReviewer: {self.reviewer_response}\" if self.second_round else \"\"\n        if phase == \"plan formulation\":\n            return (prev, f\"Current Literature Review: {self.lit_review_sum}\")\n        if phase == \"results interpretation\":\n            return (prev, f\"Plan: {self.plan}\\nCode: {self.results_code}\\nResults: {self.exp_results}\")"
-          },
-          {
-            "title": "21.5 At a Glance 速览法则、工程坑与原书参考文献",
+            "title": "4. At a Glance 速览法则、工程坑与原书参考文献",
             "summary": "What：静态知识与封闭优化无法应对开放式未知问题；Why：通过多智能体模拟科学方法（假设生成—同行批判—锦标赛排序—实验验证—知识累积）主动发现“未知的未知”；Rule of Thumb：适用于解空间未完全定义的开放复杂领域（科研、市场趋势、漏洞挖掘、创意生成）。",
             "tip": "工程避坑：（1）开放式探索天然面临“探索—利用困境（Exploration-Exploitation Dilemma）”，必须设定明确的迭代轮次/算力预算（如 `max_steps=100`）与结构化评审门禁（如强制二元 `Accept/Reject`），防止智能体无休止发散却产不出可验证成果；（2）对生成的假设与实验结论务必引入外部实证或人工复核，切勿把模型内部自洽当成客观真理。",
             "links": [
@@ -116,58 +161,177 @@
       }
     },
     {
+      "id": "sec-code-walkthrough",
+      "type": "code_walkthrough",
+      "nav_label": "代码分步精讲（Agent Laboratory 审稿与迭代）",
+      "payload": {
+        "summary": "为了逼近人类同行评审的立体视角，Agent Laboratory 部署了三位风格迥异的审稿人并要求先写 `THOUGHT` 笔记再输出严格 JSON（禁止 Weak Accept 等模糊骑墙结论，只允许 `Accept` 或 `Reject`）；博士后智能体则在第二轮自动注入历史实验代码、结果与审稿意见实现闭环演进。",
+        "tabs": [
+          {
+            "id": "agent-laboratory",
+            "label": "Agent Laboratory · 三方审稿与博士后迭代",
+            "language": "python",
+            "code": "class ReviewersAgent:\n    def __init__(self, model=\"gpt-4o-mini\", openai_api_key=None):\n        self.model, self.openai_api_key = model, openai_api_key\n\n    def inference(self, plan, report):\n        reviewers = [\n            \"Harsh but fair reviewer expecting good experiments that lead to insights.\",\n            \"Harsh and critical reviewer looking for an impactful idea in the field.\",\n            \"Harsh but open-minded reviewer looking for novel ideas not proposed before.\",\n        ]\n        # get_score() 强制模型输出 THOUGHT + 严格 JSON（Summary/Strengths/Weaknesses/.../Decision: Accept|Reject）\n        scores = [\n            get_score(outlined_plan=plan, latex=report, reward_model_llm=self.model,\n                      reviewer_type=r, openai_api_key=self.openai_api_key)\n            for r in reviewers\n        ]\n        return \"\\n\".join(f\"Reviewer #{i+1}:\\n{s}\" for i, s in enumerate(scores))\n\nclass PostdocAgent(BaseAgent):\n    def context(self, phase):\n        prev = f\"Prev code: {self.prev_results_code}\\nReviewer: {self.reviewer_response}\" if self.second_round else \"\"\n        if phase == \"plan formulation\":\n            return (prev, f\"Current Literature Review: {self.lit_review_sum}\")\n        if phase == \"results interpretation\":\n            return (prev, f\"Plan: {self.plan}\\nCode: {self.results_code}\\nResults: {self.exp_results}\")",
+            "steps": [
+              {
+                "title": "Step 1 · 构建三位差异化严苛审稿人",
+                "lines": [
+                  5,
+                  10
+                ],
+                "note": "分别从实验洞察、领域影响力与原创性三个正交维度施压，避免单一审稿人视角盲区或过度迎合。"
+              },
+              {
+                "title": "Step 2 · 强制 THOUGHT + 二元 Accept/Reject 门禁",
+                "lines": [
+                  11,
+                  17
+                ],
+                "note": "get_score() 强制先输出推理笔记再输出 16 字段严格 JSON，禁止 Weak Accept 等骑墙表述，确保自动化流水线能明确触发二轮返工或通过。"
+              },
+              {
+                "title": "Step 3 · 博士后跨轮次上下文与反馈注入",
+                "lines": [
+                  19,
+                  25
+                ],
+                "note": "在 second_round 中自动把上一轮实验代码（prev_results_code）与三方审稿意见（reviewer_response）注入方案制定与结果解读阶段，驱动定向进化。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心机制",
+            "front": "Google Co-Scientist 中，Ranking Agent、Proximity Agent 与 Meta-review Agent 各自扮演什么角色？",
+            "back": "Ranking Agent 通过 Elo 锦标赛模拟科学辩论对假设排序；Proximity Agent 构建邻近度图聚类相似想法、辅助探索假设格局；Meta-review Agent 跨多轮评审提炼共性模式并反馈给全局主管以改进后续生成与评审。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "工程避坑",
+            "front": "为什么科研探索智能体必须坚持 Scientist-in-the-Loop？原书指出了哪三大现实局限？",
+            "back": "三大局限：1) 受限于开放获取（Open-Access）文献，易漏掉付费墙后的关键前人研究；2) 学术界极少发表负面/失败实验结果，缺乏避坑负样本；3) 继承底层 LLM 的幻觉与事实偏差风险。因此定位必须是“增强人类”而非取代。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "防御性设计",
+            "front": "在自主科研或开放探索流水线中，为什么自动化评审环节要禁止“勉强通过 / 边界待定”等模糊骑墙结论，而强制输出严格的二元门禁（通过/驳回）？",
+            "back": "模糊骑墙表述会导致下游自动化编排无法做出确定性的返工或放行路由；强制评审先给出结构化推理依据，再输出严格的二元通过/驳回结论，才能稳定驱动二轮定向改进或终态交付。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "架构选型",
+            "front": "探索与发现模式在工程落地时，如何平衡“探索—利用困境（Exploration-Exploitation Dilemma）”？",
+            "back": "必须同时配置硬性算力/步数预算上限与结构化评审门禁（如 Elo 锦标赛或二元审稿），并对高分假设引入外部实证（湿实验室/代码测试/人工复核），防止系统无限发散却产不出可验证成果。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "在 Google Co-Scientist 的 6 大专职智能体架构中，Ranking Agent 与 Proximity Agent 分别承担什么职责？",
+            "kind": "concept",
+            "question": "在 Google Co-Scientist 的六智能体架构中，Ranking Agent 与 Proximity Agent 分别承担什么职责？",
             "options": [
-              "A. Ranking Agent 负责写 LaTeX 论文，Proximity Agent 负责发送邮件",
-              "B. Ranking Agent 采用基于 Elo 的锦标赛模拟科学辩论对假设排名，Proximity Agent 计算邻近度图以聚类相似想法并辅助探索假设格局",
-              "C. 两者功能完全相同，仅用于双机热备",
-              "D. Ranking Agent 负责删除所有新假设，Proximity Agent 负责测量服务器物理距离"
+              "A. Ranking Agent 负责检索 arXiv 开放文献，Proximity Agent 负责运行 Python 湿实验模拟",
+              "B. Ranking Agent 通过基于 Elo 的锦标赛模拟科学辩论为假设排序，Proximity Agent 计算邻近度图以聚类相似想法并辅助探索假设格局",
+              "C. Ranking Agent 负责审查输入研究目标的生物安全风险，Proximity Agent 负责将论文排版为 LaTeX",
+              "D. 两者都执行相同的同行评审打分任务，仅用于双模型交叉投票降噪"
             ],
             "answer_index": 1,
-            "explanation": "Co-Scientist 通过 Elo 锦标赛辩论实现相对质量排序，并用邻近度图聚类避免重复探索、看清假设分布全景。"
+            "explanation": "Co-Scientist 通过 Ranking Agent 的 Elo 锦标赛辩论实现相对质量排序，并用 Proximity Agent 的邻近度图聚类避免重复探索、看清假设分布全景。"
           },
           {
             "id": "q2",
-            "question": "关于 Google Co-Scientist 的局限性，原书明确指出了哪三类现实约束？",
+            "kind": "concept",
+            "question": "探索与发现模式（Exploration and Discovery）与常规优化模式最本质的区别是什么？",
             "options": [
-              "A. 仅依赖开放获取文献可能遗漏付费墙后关键研究、缺乏未发表的负面实验结果、以及继承底层 LLM 的潜在事实不准确/幻觉",
-              "B. 无法处理英语文本、不支持多智能体协作、不能接入互联网",
-              "C. 只能用于数学竞赛，无法用于任何生物医学研究",
-              "D. 没有任何局限性，已可完全取代人类科学家"
+              "A. 探索与发现只在预先写死的规则树与静态知识库内调参求极值",
+              "B. 探索与发现必须完全排除人类专家参与，否则会破坏智能体的自主性",
+              "C. 探索与发现不局限于在预定义解空间内做被动响应或局部优化，而是主动进入未知领域提出假设、实验探索并挖掘“未知的未知（Unknown Unknowns）”",
+              "D. 探索与发现只能依赖单个大模型单次生成完成，不适合多智能体异步协作"
             ],
-            "answer_index": 0,
-            "explanation": "开放获取文献偏差、学术界负面结果缺失与 LLM 幻觉是当前科研智能体的三大核心局限，因此必须坚持 Scientist-in-the-Loop。"
+            "answer_index": 2,
+            "explanation": "常规优化在已知解空间求极值，探索与发现面向开放复杂领域主动扩展认知边界、生成全新知识，同时仍需坚持人类在环与安全审查。"
           },
           {
             "id": "q3",
-            "question": "在 Agent Laboratory 的 `get_score` 审稿人提示词设计中，对 JSON 输出中的 `Decision` 字段做了什么特殊硬性规定？",
-            "options": [
-              "A. 允许自由填写 Weak Accept、Borderline Reject 等任意模糊表述",
-              "B. 禁止使用 Weak Accept / Borderline 等骑墙表述，只允许严格输出 `Accept` 或 `Reject` 以支持自动化解析与明确门禁决策",
-              "C. 要求所有论文一律输出 Accept",
-              "D. 只需要输出一段纯文本散文，不需要 JSON"
+            "kind": "scenario",
+            "title": "新材料研发自主探索系统的发散失控与幻觉治理",
+            "context": "某材料实验室基于多智能体搭建了新配方探索系统，但运行一周后发现：智能体不断提出彼此高度雷同的微调假设、烧掉数万美元算力却不收敛，且某条高分假设因遗漏付费期刊的负面失败记录，在真实合成中完全失效。",
+            "constraints": [
+              "算力预算有限",
+              "假设高度同质化",
+              "存在文献盲区与幻觉风险"
             ],
-            "answer_index": 1,
-            "explanation": "强制严格二元决策（Accept/Reject）配合作前 `THOUGHT` 推理与 16 个结构化字段，确保下游自动化流程可稳定解析并触发二轮改进。"
+            "question": "参考 Google Co-Scientist 与 Agent Laboratory 的设计，最核心的架构改进是？",
+            "options": [
+              "A. 引入邻近度图聚类（去重并拓展格局）+ Elo 锦标赛/严格二元评审门禁 + 硬性迭代预算上限，并引入领域科学家在环（Scientist-in-the-Loop）与内部失败实验负样本库复核",
+              "B. 调高所有智能体的 temperature 到 1.5 并取消步数上限，让模型无限自由发散直到偶然撞出突破",
+              "C. 直接把模型内部评审打分最高的配方不经人工与实验验证就投入中试产线"
+            ],
+            "answer_index": 0,
+            "explanation": "邻近度图解决假设同质化，Elo/二元门禁与步数预算解决发散失控，人类专家在环与负样本库补齐开放文献偏倚和幻觉盲区。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "全面对症下药：聚类去重拓展探索广度，锦标赛与预算上限控制收敛，科学家在环与负样本库弥补开放获取文献局限与 LLM 幻觉。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "盲目调高温度且取消预算上限会彻底失衡探索—利用困境，只会加速算力燃烧与幻觉噪音扩散。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "把模型内部自洽当成客观真理并跳过外部实证验证，在高成本实体研发中会带来严重的资金与安全风险。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "探索与发现模式（Exploration and Discovery）与常规优化模式最本质的区别是什么？",
+            "kind": "scenario",
+            "title": "自主科研流水线自动化评审门禁失效排查",
+            "context": "团队搭建了自动实验与论文生成流水线，但发现单个审稿智能体经常给出“整体还行但实验略薄弱、边界待定”这类模糊点评，导致下游无法自动判断是否触发二轮返工，且第二轮实验代码经常重复犯上一轮的老错误。",
+            "constraints": [
+              "需自动化触发返工",
+              "单审稿人视角片面",
+              "跨轮次易重复犯错"
+            ],
+            "question": "最直接有效的流程与架构重构方案是哪一项？",
             "options": [
-              "A. 探索与发现只在预先写死的规则树里调超参数",
-              "B. 探索与发现不局限于在预定义解空间内做被动响应或局部优化，而是主动进入陌生领域提出假设、实验探索并挖掘“未知的未知（Unknown Unknowns）”",
-              "C. 探索与发现不需要任何安全审查或人工监督",
-              "D. 探索与发现只能由单个无工具的 LLM 完成"
+              "A. 保留单个审稿人，只把提示词改长让它多写几段散文点评",
+              "B. 改为多维度差异化多方审稿人，强制先输出结构化评审推理再给出严格二元通过/驳回门禁；同时在二轮执行上下文中显式注入上一轮实验代码与审稿意见",
+              "C. 直接删除审稿人环节，让实验智能体跑完第一轮后无条件输出最终论文"
             ],
             "answer_index": 1,
-            "explanation": "常规优化在已知解空间求极值，探索与发现则面向开放式复杂领域主动扩展认知边界、生成全新知识。"
+            "explanation": "多视角严苛审稿 + 严格二元结构化门禁解决自动化流转模糊问题，跨轮次显式注入历史代码与审稿反馈解决重复犯错问题。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "更长的非结构化散文依然无法被程序稳定解析为明确门禁，也无法消除单审稿人的视角盲区。"
+              },
+              {
+                "verdict": "best",
+                "detail": "精准落地自主科研闭环关键设计：多方差异化审稿覆盖实验/影响力/原创性，严格二元门禁保证确定性流转，二轮注入历史代码与审稿意见实现闭环演进。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "取消评审环节会丧失质量把关与同行批判纠错能力，直接拉低科研产出可信度。"
+              }
+            ]
           }
         ]
       }

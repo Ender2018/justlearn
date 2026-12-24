@@ -18,15 +18,16 @@ type NoteIndex struct {
 
 // SeriesSummary aggregates chapters belonging to the same book or series.
 type SeriesSummary struct {
-	Slug         string   `json:"slug"`
-	Title        string   `json:"title"`
-	Subtitle     string   `json:"subtitle,omitempty"`
-	SourceURL    string   `json:"source_url,omitempty"`
-	SourceDomain string   `json:"source_domain,omitempty"`
-	Tags         []string `json:"tags"`
-	ChapterCount int      `json:"chapter_count"`
-	TotalMinutes int      `json:"total_minutes"`
-	TotalQuizzes int      `json:"total_quizzes"`
+	Slug            string   `json:"slug"`
+	Title           string   `json:"title"`
+	Subtitle        string   `json:"subtitle,omitempty"`
+	SourceURL       string   `json:"source_url,omitempty"`
+	SourceDomain    string   `json:"source_domain,omitempty"`
+	Tags            []string `json:"tags"`
+	ChapterCount    int      `json:"chapter_count"`
+	TotalMinutes    int      `json:"total_minutes"`
+	TotalQuizzes    int      `json:"total_quizzes"`
+	TotalFlashcards int      `json:"total_flashcards,omitempty"`
 }
 
 type NoteIndexItem struct {
@@ -38,6 +39,7 @@ type NoteIndexItem struct {
 	Tags           []string `json:"tags"`
 	ReadingMinutes int      `json:"reading_minutes"`
 	QuizCount      int      `json:"quiz_count"`
+	FlashcardCount int      `json:"flashcard_count,omitempty"`
 	Accent         string   `json:"accent,omitempty"`
 	CreatedAt      string   `json:"created_at"`
 	Series         string   `json:"series,omitempty"`
@@ -110,16 +112,56 @@ type ConceptsPayload struct {
 	Items []ConceptItem `json:"items"`
 }
 
+type QuizOptionFeedback struct {
+	Verdict string `json:"verdict"` // "best" | "acceptable" | "suboptimal"
+	Detail  string `json:"detail"`
+}
+
 type QuizQuestion struct {
-	ID          string   `json:"id"`
-	Question    string   `json:"question"`
-	Options     []string `json:"options"`
-	AnswerIndex int      `json:"answer_index"`
-	Explanation string   `json:"explanation"`
+	ID              string               `json:"id"`
+	Kind            string               `json:"kind,omitempty"` // "concept" | "scenario"
+	Title           string               `json:"title,omitempty"`
+	Context         string               `json:"context,omitempty"`
+	Constraints     []string             `json:"constraints,omitempty"`
+	Question        string               `json:"question"`
+	Options         []string             `json:"options"`
+	AnswerIndex     int                  `json:"answer_index"`
+	Explanation     string               `json:"explanation"`
+	OptionFeedbacks []QuizOptionFeedback `json:"option_feedbacks,omitempty"`
 }
 
 type QuizPayload struct {
 	Questions []QuizQuestion `json:"questions"`
+}
+
+type FlashcardItem struct {
+	ID    string `json:"id"`
+	Tag   string `json:"tag,omitempty"`
+	Front string `json:"front"`
+	Back  string `json:"back"`
+}
+
+type FlashcardsPayload struct {
+	Cards []FlashcardItem `json:"cards"`
+}
+
+type CodeWalkthroughStep struct {
+	Title string `json:"title"`
+	Lines [2]int `json:"lines"`
+	Note  string `json:"note"`
+}
+
+type CodeWalkthroughTab struct {
+	ID       string                `json:"id"`
+	Label    string                `json:"label"`
+	Language string                `json:"language,omitempty"`
+	Code     string                `json:"code"`
+	Steps    []CodeWalkthroughStep `json:"steps"`
+}
+
+type CodeWalkthroughPayload struct {
+	Summary string               `json:"summary,omitempty"`
+	Tabs    []CodeWalkthroughTab `json:"tabs"`
 }
 
 // Validate checks required fields and known section payload schemas.
@@ -190,6 +232,38 @@ func (n *Note) Validate() error {
 				if q.AnswerIndex < 0 || q.AnswerIndex >= len(q.Options) {
 					return fmt.Errorf("section %q (quiz) question[%d]: answer_index out of range", sec.ID, j)
 				}
+				if len(q.OptionFeedbacks) > 0 && len(q.OptionFeedbacks) != len(q.Options) {
+					return fmt.Errorf("section %q (quiz) question[%d]: option_feedbacks length must match options", sec.ID, j)
+				}
+			}
+		case "flashcards":
+			var p FlashcardsPayload
+			if err := json.Unmarshal(sec.Payload, &p); err != nil {
+				return fmt.Errorf("section %q (flashcards): %w", sec.ID, err)
+			}
+			if len(p.Cards) == 0 {
+				return fmt.Errorf("section %q (flashcards): at least one card is required", sec.ID)
+			}
+			for j, c := range p.Cards {
+				if c.ID == "" || c.Front == "" || c.Back == "" {
+					return fmt.Errorf("section %q (flashcards) card[%d]: id, front and back are required", sec.ID, j)
+				}
+			}
+		case "code_walkthrough":
+			var p CodeWalkthroughPayload
+			if err := json.Unmarshal(sec.Payload, &p); err != nil {
+				return fmt.Errorf("section %q (code_walkthrough): %w", sec.ID, err)
+			}
+			if len(p.Tabs) == 0 {
+				return fmt.Errorf("section %q (code_walkthrough): at least one tab is required", sec.ID)
+			}
+			for j, tab := range p.Tabs {
+				if tab.ID == "" || tab.Label == "" || tab.Code == "" {
+					return fmt.Errorf("section %q (code_walkthrough) tab[%d]: id, label and code are required", sec.ID, j)
+				}
+				if len(tab.Steps) == 0 {
+					return fmt.Errorf("section %q (code_walkthrough) tab[%d]: at least one step is required", sec.ID, j)
+				}
 			}
 		}
 	}
@@ -206,6 +280,21 @@ func (n *Note) QuizCount() int {
 		var p QuizPayload
 		if err := json.Unmarshal(sec.Payload, &p); err == nil {
 			total += len(p.Questions)
+		}
+	}
+	return total
+}
+
+// FlashcardCount returns the total number of flashcards across all flashcards sections.
+func (n *Note) FlashcardCount() int {
+	total := 0
+	for _, sec := range n.Sections {
+		if sec.Type != "flashcards" {
+			continue
+		}
+		var p FlashcardsPayload
+		if err := json.Unmarshal(sec.Payload, &p); err == nil {
+			total += len(p.Cards)
 		}
 	}
 	return total

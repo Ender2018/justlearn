@@ -1,4 +1,12 @@
-import type { ConceptsPayload, DiagramPayload, Note, QuizPayload, TldrPayload } from '@/types/note'
+import type {
+  CodeWalkthroughPayload,
+  ConceptsPayload,
+  DiagramPayload,
+  FlashcardsPayload,
+  Note,
+  QuizPayload,
+  TldrPayload
+} from '@/types/note'
 
 export function exportNoteToMarkdown(note: Note): string {
   const lines: string[] = [
@@ -51,11 +59,37 @@ export function exportNoteToMarkdown(note: Note): string {
         }
         lines.push('')
       }
+    } else if (sec.type === 'code_walkthrough') {
+      const p = sec.payload as CodeWalkthroughPayload
+      lines.push(`## ${sec.nav_label}`, '')
+      if (p.summary) lines.push(p.summary, '')
+      for (const tab of p.tabs || []) {
+        lines.push(`### ${tab.label}`, '')
+        lines.push('```' + (tab.language || ''), tab.code, '```', '')
+        for (const step of tab.steps || []) {
+          lines.push(`- **${step.title}**（L${step.lines[0]}-L${step.lines[1]}）：${step.note}`)
+        }
+        lines.push('')
+      }
+    } else if (sec.type === 'flashcards') {
+      const p = sec.payload as FlashcardsPayload
+      lines.push(`## ${sec.nav_label}`, '')
+      for (const card of p.cards || []) {
+        lines.push(`- **Q${card.tag ? ` [${card.tag}]` : ''}**：${card.front}`)
+        lines.push(`  - **A**：${card.back}`)
+      }
+      lines.push('')
     } else if (sec.type === 'quiz') {
       const p = sec.payload as QuizPayload
       lines.push(`## ${sec.nav_label}`, '')
       p.questions.forEach((q, idx) => {
-        lines.push(`${idx + 1}. **${q.question}**`)
+        if (q.kind === 'scenario' && (q.title || q.context)) {
+          lines.push(`${idx + 1}. **[实战决策] ${q.title || ''}**`)
+          if (q.context) lines.push(`   > ${q.context}`)
+          lines.push(`   - **问题**：${q.question}`)
+        } else {
+          lines.push(`${idx + 1}. **${q.question}**`)
+        }
         q.options.forEach((opt) => lines.push(`   - ${opt}`))
         lines.push(`   - 答案解析：${q.explanation}`, '')
       })

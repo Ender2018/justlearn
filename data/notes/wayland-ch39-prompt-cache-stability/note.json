@@ -118,54 +118,125 @@
       }
     },
     {
+      "id": "sec-flashcards",
+      "type": "flashcards",
+      "nav_label": "核心闪卡（4 张）",
+      "payload": {
+        "cards": [
+          {
+            "id": "fc-1",
+            "tag": "核心思想",
+            "front": "为什么必须把 Prompt Cache 视为“逐字节序列化契约”？在 `tools → system → messages` 的 Wire 顺序中应如何分层放置内容？",
+            "back": "Provider 缓存的是逐字节前缀而非语义，第一个不同字节就是复用终止点（哪怕对象逻辑等价，无序 Map 序列化顺序不同也会击穿）。必须按共享范围与变化频率从前到后排布：确定排序的 `tools[]` → 跨用户共享的稳定系统规则 → 滚动对话历史 → 单 Session 稳定前缀 → 位于缓存断点之后的当前 Turn 易变尾部（当前时间、工作目录、记忆召回、原始输入）。"
+          },
+          {
+            "id": "fc-2",
+            "tag": "生产避坑",
+            "front": "为什么把当前时间戳写进 System Prompt 会造成灾难性缓存击穿，且加“volatile”注释也毫无作用？",
+            "back": "前缀缓存在 Wire 上按字节顺序匹配，注释无法让字节隐形。由于 `system` 排在所有对话历史之前，只要 System Prompt 中包含每分钟变化的时间戳，其后整段滚动历史与单 Session 前缀就会每分钟全部失效，仅排在最前面的工具定义能够幸存。"
+          },
+          {
+            "id": "fc-3",
+            "tag": "架构权衡",
+            "front": "当某个活动 Skill 限定了允许使用的工具白名单时，为什么应在执行期拒绝调用，而不是在请求前过滤 `tools[]` 数组？",
+            "back": "`tools[]` 位于 Wire 前缀最前端。如果在运行中途随 Skill 切换而增删 `tools[]` 元素，会直接击穿排在第一位的工具断点及后面整条历史缓存；把授权拦截留在执行期返回拒绝结果，既守住安全边界，又保证 `tools[]` 字节稳定不破坏缓存。"
+          },
+          {
+            "id": "fc-4",
+            "tag": "成本优化",
+            "front": "基于主请求发起 Fork 请求（如 Turn 后建议或推测调用）时，为什么必须从已发送的真实请求原样追加且禁止微调生成参数？",
+            "back": "从高层业务状态重新拼装请求极易引入细微字节差异导致缓存未命中；而在 Fork 完成后为了“省钱”调小 `MaxTokens`、修改 `Temperature` 或调整 Thinking 配置，同样会改变 Cache Key 契约，反而把本可复用热前缀的廉价调用变成全量重算的冷调用。"
+          }
+        ]
+      }
+    },
+    {
       "id": "sec-quiz",
       "type": "quiz",
-      "nav_label": "随堂自测（4 题）",
+      "nav_label": "随堂自测（2 概念 + 2 实战）",
       "payload": {
         "questions": [
           {
             "id": "q1",
-            "question": "按照 Anthropic Messages API 的前缀拼接顺序（`tools → system → messages`），如果在 `system[0]` 中写入一个每分钟更新的当前时间戳，会导致哪些 Breakpoint 失效？",
+            "kind": "concept",
+            "question": "在遵循 `tools → system → messages` 顺序拼接前缀的 Prompt Cache 机制中，如果在跨用户共享的 `system` 块里注入了当前分钟级时间戳，会导致什么后果？",
             "options": [
-              "A. 仅影响 `system[0]` 本身，不影响后面的对话历史",
-              "B. `system[0]` 以及排在它后面的全部 Breakpoint（包括整段滚动对话历史 BP #4 与单 Session 前缀 BP #3）都会每分钟失效，仅排在最前的 `tools[-1]`（BP #2）能保住",
-              "C. 只要加上 `<!-- volatile -->` 注释就不会影响缓存"
+              "A. 仅 `system` 块本身重新计费，后面的滚动对话历史因为内容没变仍可继续命中缓存",
+              "B. `system` 块以及排在它后面的全部前缀（包括整段滚动对话历史与单 Session 指令）都会每分钟失效，仅排在最前的 `tools` 前缀能保住",
+              "C. 只要在时间戳前后加上特殊 HTML 注释标记，缓存引擎就会自动跳过这段易变字节"
             ],
             "answer_index": 1,
-            "explanation": "前缀缓存在第一个不同字节处终止，注释无法让字节隐形；易变值必须在 Wire 上位于 `<!-- cache_break -->` 之后。"
+            "explanation": "前缀缓存在第一个不同字节处彻底终止，位置决定一切，注释无法隐藏字节；时间戳、工作目录和实时记忆召回必须统统放到易变尾部。"
           },
           {
             "id": "q2",
-            "question": "当活动 Skill 声明了 `allowed-tools` 白名单时，为什么 Kocoro 选择在执行期用 `activeSkillFilter` 拒绝调用，而不是在请求前过滤 `tools[]` 数组？",
+            "kind": "concept",
+            "question": "为什么仅靠对象的 Deep Equal（逻辑深度相等）单元测试，无法有效防范线上 Prompt Cache 的隐蔽漂移？",
             "options": [
-              "A. 在 Run 中途删改 `tools[]` 会击穿排在最前的 BP #2 及其后整条缓存前缀；执行期拒绝既保证安全又保持 `tools[]` 字节稳定",
-              "B. 因为 Go 切片不支持删除元素",
-              "C. 因为模型必须调用被禁止的工具"
+              "A. 因为单元测试运行速度太慢，无法覆盖所有多轮对话场景",
+              "B. 因为两个逻辑上 Deep Equal 的对象（例如无序 Map 或空集合与 null）完全可能序列化出不同的字节序，必须对实际发往网络层的 Wire 序列化字节做快照测试",
+              "C. 因为 Provider 缓存只校验请求头而不校验 JSON 请求体"
             ],
-            "answer_index": 0,
-            "explanation": "把授权留在执行期、不重塑 Schema 前缀，才能让安全机制与 Prompt Cache 互不破坏。"
+            "answer_index": 1,
+            "explanation": "Prompt Cache 是逐字节序列化契约，任何非确定性的键序、空值编码或工具数组排序漂移都会在逻辑等价的表象下悄悄击穿缓存。"
           },
           {
             "id": "q3",
-            "question": "对主请求做 Turn 后建议或推测调用（Fork Request）时，为什么不能在 `BuildForkedRequest` 返回后再把 `MaxTokens` 调小或调低 `Temperature` 来“省钱”？",
+            "kind": "scenario",
+            "title": "Skill 切换与 Turn 后追问建议引发缓存命中率暴跌",
+            "context": "团队上线了两项新特性：① 用户激活某个受限 Skill 时，系统在发请求前从 `tools[]` 中临时删掉该 Skill 不允许的工具；② 每轮主回复结束后，后台根据当前会话状态重新拼装一个 Fork 请求，并把 `MaxTokens` 调小到 256 来生成“猜你想问”建议。上线后 Prompt Cache 命中率从 82% 骤降至 18%，账单大涨。",
+            "constraints": ["需执行 Skill 工具白名单", "需保留 Turn 后建议功能", "恢复高缓存命中率"],
+            "question": "作为架构师，你应该如何重构这两项特性以恢复缓存稳定性？",
             "options": [
-              "A. 这些请求参数本身参与 Cache 契约，修改它们会导致父请求的热前缀无法复用，反而把热调用变成总成本更高的冷调用",
-              "B. 因为 `MaxTokens` 调小会触发网络超时",
-              "C. 因为 Fork 请求不允许设置参数"
+              "A. 保持 `tools[]` 字节不变，改由执行期授权层拦截并拒绝 Skill 不允许的工具调用；Fork 请求改为直接从主请求已发送的真实 Artifact 原样只做消息追加，且绝不改动 `MaxTokens`/Temperature/Thinking 等参数",
+              "B. 把所有 4 个 Cache Breakpoint 全部移动到最后一条用户消息末尾，从而绕开前端工具数组与参数的变化",
+              "C. 为每个 Skill 单独维护一套独立缓存通道，并把 Turn 后建议的 `MaxTokens` 进一步压低到 64 以抵消冷启动费用"
             ],
             "answer_index": 0,
-            "explanation": "必须从已 Dispatch 的真实请求 Artifact 原样 Fork 且只做追加，任何构建后微调都可能破坏缓存复用。"
+            "explanation": "两项特性分别击穿了最前端的 `tools[]` 前缀和 Fork 复用的 Cache Key 契约。执行期鉴权保住工具前缀、原样追加不改参数保住 Fork 热前缀，才能彻底止血。",
+            "option_feedbacks": [
+              {
+                "verdict": "best",
+                "detail": "将授权与前缀解耦，并用原样 Fork 契约严格对齐父请求参数，两处改造直接消除缓存击穿根因，恢复高命中率与低成本。"
+              },
+              {
+                "verdict": "suboptimal",
+                "detail": "无论断点放在哪里，前缀匹配永远从第一个字节开始；前端 `tools[]` 一变，放在后面的断点照样全部失效。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "压低输出 Token 上限虽能略微减少生成费用，但既改变不了 Fork 变冷调用的大头输入成本，也未解决 Skill 切换反复击穿主会话缓存的问题。"
+              }
+            ]
           },
           {
             "id": "q4",
-            "question": "当线上 Prompt Cache 命中率突然下滑，如何快速区分是“预期内的压缩重写”还是“非确定性序列化 Bug”导致的？",
+            "kind": "scenario",
+            "title": "线上 Prompt Cache 命中率突然下滑的精准归因",
+            "context": "大促期间，监控面板显示 Prompt Cache 命中率突然下滑了 30 个百分点，但系统里同时存在分层历史压缩、浏览器观察窗口裁剪、旧图剥离以及多个业务模块拼装请求，团队争论到底是“正常压缩重写变多”还是“新版本引入了非确定性序列化 Bug”。",
+            "constraints": ["多处逻辑会修改消息", "需快速区分有意重写与 Bug", "避免盲目误调策略"],
+            "question": "以下哪种可观测与排查方案最科学高效？",
             "options": [
-              "A. 开启 `SHANNON_CACHE_DEBUG=1` 记录每次有意原地重写的 Action、Message Index 与旧/新 Hash；若无重写事件而前缀 Hash 仍在变化，即可锁定非确定性序列化问题",
-              "B. 直接把 `cache_source` 改成更长的 TTL",
-              "C. 用对象的 Deep Equal 单元测试重新跑一遍"
+              "A. 仅根据总命中率曲线猜测，先把分层压缩和观察窗口裁剪全部关掉观察一周",
+              "B. 开启缓存调试归因遥测，为每一次有意原地重写（压缩、裁剪、剥图等）记录操作类型、消息下标与旧/新内容 Hash，并与紧邻请求的前缀 Hash 关联比对；若无重写事件而前缀 Hash 仍变，即可锁定非确定性序列化 Bug",
+              "C. 把所有流量来源标签的缓存 TTL 全部强行拉长到 1 小时，认为只要过期时间够长命中率自然会回升"
             ],
-            "answer_index": 0,
-            "explanation": "带旧/新 Hash 的重写归因遥测能精准区分有意重写与隐蔽的字节漂移；Deep Equal 无法发现序列化顺序差异。"
+            "answer_index": 1,
+            "explanation": "单纯的命中率指标无法定位第一个不同字节在哪；只有给有意重写打上旧/新 Hash 归因事件，才能把预期内的重写与隐蔽序列化漂移清晰剥离。",
+            "option_feedbacks": [
+              {
+                "verdict": "suboptimal",
+                "detail": "盲目关闭压缩与裁剪不仅耗时一周，还极易在高流量期引发上下文窗口溢出事故，且未必触及真正的序列化 Bug。"
+              },
+              {
+                "verdict": "best",
+                "detail": "以旧/新 Hash 遥测建立精确归因链路，既能一眼分清有意重写与意外漂移，又能配合多维指标（读写比、每 Turn 调用数、任务成功率）做全面评估。"
+              },
+              {
+                "verdict": "acceptable",
+                "detail": "拉长 TTL 仅对过期型未命中有效，面对字节漂移导致的即时前缀失效毫无帮助，还可能无谓增加长 TTL 的缓存写入溢价。"
+              }
+            ]
           }
         ]
       }
