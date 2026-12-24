@@ -38,7 +38,7 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: web
-        run: npm ci
+        run: npm install --no-audit --no-fund --registry=https://registry.npmjs.org
 
       - name: Build static site
         working-directory: web
