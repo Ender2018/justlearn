@@ -1,14 +1,15 @@
 import { ref } from 'vue'
 import type { QuizProgress } from '@/types/note'
 
-const THEME_KEY = 'justlearn_theme'
+const THEME_KEY = 'justlearn_theme_v2'
 const QUIZ_PREFIX = 'justlearn_quiz_'
 
-export const isDark = ref<boolean>(true)
+// Editorial Paper (light) is the default flagship reading theme
+export const isDark = ref<boolean>(false)
 
 export function initTheme() {
   const saved = localStorage.getItem(THEME_KEY)
-  isDark.value = saved ? saved === 'dark' : true
+  isDark.value = saved ? saved === 'dark' : false
   applyTheme()
 }
 

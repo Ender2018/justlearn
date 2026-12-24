@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Sun, Moon, Sparkles, BookOpen } from 'lucide-vue-next'
+import { Sun, Moon } from 'lucide-vue-next'
 import { isDark, toggleTheme } from './utils/storage'
 import { useRouter } from 'vue-router'
 
@@ -8,39 +8,37 @@ const router = useRouter()
 
 <template>
   <div class="min-h-screen flex flex-col">
-    <!-- Top Global Header -->
-    <header class="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--surface)] backdrop-blur-xl">
-      <div class="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+    <!-- Editorial Masthead -->
+    <header class="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--surface)] backdrop-blur-md">
+      <div class="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         <button
           @click="router.push('/')"
-          class="flex items-center gap-2.5 cursor-pointer group text-left"
+          class="flex items-baseline gap-2.5 cursor-pointer group text-left"
         >
-          <div class="w-8 h-8 rounded-lg gradient-bar flex items-center justify-center text-white shadow-sm group-hover:scale-105 transition">
-            <BookOpen class="w-4 h-4" />
-          </div>
-          <div>
-            <span class="font-bold tracking-tight text-sm sm:text-base">JustLearn</span>
-            <span class="hidden sm:inline-block ml-2 text-xs text-[var(--text-muted)]">交互式 AI 学习笔记</span>
-          </div>
+          <span class="font-serif-editorial font-bold text-lg sm:text-xl tracking-tight text-[var(--text)]">
+            JustLearn<span class="text-[var(--accent)]">.</span>
+          </span>
+          <span class="hidden sm:inline-block text-xs text-[var(--text-muted)] tracking-wide">
+            个人技术精读馆
+          </span>
         </button>
 
-        <div class="flex items-center gap-2">
-          <!-- Phase 3 reserved entry -->
-          <span
-            title="Phase 3（VPS 动态版）将开放网页端直接粘贴 URL 实时生成"
-            class="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-dashed border-[var(--border)] text-[var(--text-muted)] select-none"
+        <div class="flex items-center gap-3">
+          <button
+            @click="router.push('/')"
+            class="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] transition cursor-pointer"
           >
-            <Sparkles class="w-3.5 h-3.5 text-[var(--accent)]" />
-            在线解析 · Phase 3
-          </span>
-
+            书架
+          </button>
+          <span class="text-[var(--border)]">|</span>
           <button
             @click="toggleTheme"
-            class="p-2 rounded-lg border border-[var(--border)] hover:border-[var(--border-strong)] transition cursor-pointer"
-            :title="isDark ? '切换浅色模式' : '切换暗黑模式'"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+            :title="isDark ? '切换纸感浅色' : '切换夜间深色'"
           >
-            <Sun v-if="isDark" class="w-4 h-4 text-amber-400" />
-            <Moon v-else class="w-4 h-4 text-indigo-600" />
+            <Sun v-if="isDark" class="w-3.5 h-3.5 text-amber-400" />
+            <Moon v-else class="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span class="hidden sm:inline">{{ isDark ? '纸感浅色' : '夜间模式' }}</span>
           </button>
         </div>
       </div>
@@ -51,9 +49,11 @@ const router = useRouter()
       <router-view />
     </main>
 
-    <!-- Footer -->
-    <footer class="border-t border-[var(--border)] py-5 text-center text-xs text-[var(--text-muted)]">
-      JustLearn · Go + Vue 3 模块化交互学习站
+    <!-- Restrained Editorial Footer -->
+    <footer class="border-t border-[var(--border)] py-6 text-center text-xs text-[var(--text-muted)]">
+      <span class="font-serif-editorial font-semibold text-[var(--text)]">JustLearn.</span>
+      <span class="mx-2 opacity-40">·</span>
+      <span>Go + Vue 3 精装交互式技术笔记</span>
     </footer>
   </div>
 </template>
